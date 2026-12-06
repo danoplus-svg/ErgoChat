@@ -9,6 +9,7 @@ const { McpManager } = require('./src/mcp');
 const { TaskManager } = require('./src/tasks');
 const { ruleFor } = require('./src/permissions');
 const { listModels } = require('./src/providers/openai');
+const { listClaudeModels } = require('./src/providers/anthropic');
 
 let win, settings, agent, store;
 let abort = null;
@@ -211,6 +212,10 @@ ipcMain.handle('checkpoint:undo', () => {
   return { label };
 });
 ipcMain.handle('mcp:status', () => mcp.summary);
+ipcMain.handle('claude:models', async (_e, typedKey) => {
+  try { return { models: await listClaudeModels(typedKey || secret('claudeApiKeyEnc'), settings.claudeBaseUrl) }; }
+  catch (e) { return { error: `Could not list Claude models: ${e.message}` }; }
+});
 ipcMain.handle('models:list', async (_e, url) => {
   try { return { models: await listModels(url || settings.localChatUrl, secret('localChatKeyEnc')) }; }
   catch (e) { return { error: `Could not list models at ${url || settings.localChatUrl}: ${e.cause && e.cause.code || e.message}` }; }

@@ -62,7 +62,8 @@
       <div class="hint">Use the menu above the chat to switch to Claude. Get an API key from console.anthropic.com. Claude models support tools, streaming and optional extended thinking.</div>
       <label>Anthropic API key <input name="claudeApiKey" type="password" id="claudekey" placeholder="leave blank to keep the saved key"></label>
       <div class="row"><span id="claudekeystate"></span><button type="button" id="clearclaudekey">Remove saved key</button></div>
-      <label>Claude model <input name="claudeModel" placeholder="claude-sonnet-4-5"></label>
+      <label>Claude model <select name="claudeModel" id="claudemodel"></select></label>
+      <div class="row"><span id="claudemodelstate" class="hint"></span><button type="button" id="refreshclaude">Refresh list</button></div>
       <label>Base URL <input name="claudeBaseUrl" placeholder="https://api.anthropic.com (optional proxy override)"></label>
       <label class="toggle"><input type="checkbox" name="claudeThinking" id="claudethinking"> Extended thinking</label>
       <label>Thinking budget tokens <input name="claudeThinkingBudget" type="number" min="1024" step="1024"></label>
