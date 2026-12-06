@@ -538,6 +538,42 @@ const ev = (...a) => a;
     await assert.rejects(() => new ClaudeClient({ apiKey: '' }).send(new Cmd({ modelId: 'm', messages: [], toolConfig: { tools: [] } })), /No Anthropic API key/);
   }
 
+  // ---- regression: bugs found in review
+  {
+    // 1. text block followed by a reasoning delta at the same index must not throw
+    const mixed = [
+      { contentBlockDelta: { contentBlockIndex: 0, delta: { text: 'hi ' } } },
+      { contentBlockDelta: { contentBlockIndex: 0, delta: { reasoningContent: { text: 'hmm' } } } },
+      { messageStop: { stopReason: 'end_turn' } }, { metadata: { usage: { inputTokens: 1, outputTokens: 1 } } }];
+    const mm = mk([mixed]);
+    await mm.agent.run('go');
+    assert.ok(mm.events.some(e => e[0] === 'reasoning' && e[1] === 'hmm'));
+
+    // 2. unsigned thinking is never replayed to Anthropic
+    const { toAnthropicMessages, thinkingCompatible } = require('../src/providers/anthropic');
+    const hist = [
+      { role: 'user', content: [{ text: 'q' }] },
+      { role: 'assistant', content: [{ reasoningContent: { reasoningText: { text: 'unsigned' } } }, { text: 'a' }] },
+      { role: 'assistant', content: [{ reasoningContent: { reasoningText: { text: 'signed', signature: 'sig' } } }, { text: 'b' }] },
+    ];
+    const conv = toAnthropicMessages([], hist).messages;
+    assert.deepStrictEqual(conv[1].content.map(b => b.type), ['text']);
+    assert.deepStrictEqual(conv[2].content.map(b => b.type), ['thinking', 'text']);
+
+    // 3. thinkingCompatible works on Bedrock-shaped history (signed => true, unsigned/none => false)
+    assert.strictEqual(thinkingCompatible([hist[0]]), true);
+    assert.strictEqual(thinkingCompatible([hist[0], hist[2]]), true);
+    assert.strictEqual(thinkingCompatible(hist), false);
+
+    // 4. the Bedrock key is passed to the client, never exported to child processes
+    const { makeClient } = require('../src/client');
+    const before = process.env.AWS_BEARER_TOKEN_BEDROCK; delete process.env.AWS_BEARER_TOKEN_BEDROCK;
+    const bc = makeClient({ provider: 'bedrock', region: 'us-east-1' }, 'secret-key', '', '');
+    assert.strictEqual(process.env.AWS_BEARER_TOKEN_BEDROCK, undefined);
+    assert.strictEqual((await bc.config.token()).token, 'secret-key');
+    if (before !== undefined) process.env.AWS_BEARER_TOKEN_BEDROCK = before;
+  }
+
   await tasks.stopAll();
   await mcp.closeAll();
   console.log('all tests passed');
