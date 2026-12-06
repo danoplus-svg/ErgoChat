@@ -127,7 +127,7 @@ class Agent {
     const allowWrites = opts.mode === 'write';
     const model = activeModel(settings);
     const label = `${provider}/${model}`;
-    this.emit('sub_step', `delegated worker started (${label}, ${allowWrites ? 'write' : 'read'}`);
+    this.emit('sub_step', `delegated worker started (${label}, ${allowWrites ? 'write' : 'read'})`);
     const msgs = [{ role: 'user', content: [{ text: task }] }];
     const before = { ...this.totals };
     let r;
@@ -222,7 +222,8 @@ ${body}`;
             blocks[i].tool.inputStr += d.toolUse.input || '';
           } else if (d.reasoningContent) {
             const rc = d.reasoningContent;
-            blocks[i] = blocks[i] || { reasoning: { text: '', signature: '' } };
+            blocks[i] = blocks[i] || {};
+            blocks[i].reasoning = blocks[i].reasoning || { text: '', signature: '' };
             const t = rc.text || (rc.reasoningText && rc.reasoningText.text) || '';
             const sig = rc.signature || (rc.reasoningText && rc.reasoningText.signature) || '';
             if (t) { blocks[i].reasoning.text += t; tFirst = tFirst || Date.now(); if (!quiet) this.emit('reasoning', t); }

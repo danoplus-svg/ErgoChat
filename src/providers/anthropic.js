@@ -35,8 +35,10 @@ function toAnthropicMessages(system, messages, opts = {}) {
       for (const b of m.content || []) {
         if (b.reasoningContent && includeThinking) {
           const rt = b.reasoningContent.reasoningText;
-          if (rt && (rt.text || rt.signature)) {
-            blocks.push({ type: 'thinking', thinking: rt.text || '', ...(rt.signature ? { signature: rt.signature } : {}) });
+          // Anthropic rejects thinking blocks without a signature (e.g. reasoning
+          // produced by another provider earlier in the chat), so drop those.
+          if (rt && rt.signature) {
+            blocks.push({ type: 'thinking', thinking: rt.text || '', signature: rt.signature });
           }
         } else if (b.text) {
           blocks.push({ type: 'text', text: b.text });
@@ -104,7 +106,7 @@ class ClaudeClient {
     if (system) body.system = system;
     const tools = toAnthropicTools(input.toolConfig);
     if (tools.length) body.tools = tools;
-    const thinkingActive = this.thinking && thinkingCompatible(messages);
+    const thinkingActive = this.thinking && thinkingCompatible(input.messages);
     if (thinkingActive) {
       const budget = Math.min(this.thinkingBudget, maxTokens - 1);
       if (budget < 1024) throw new Error('Extended thinking needs max output tokens above 1024. Raise Max output tokens in Settings or turn Claude thinking off.');

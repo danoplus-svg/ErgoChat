@@ -1,7 +1,7 @@
 {
   "name": "highpower-ergochat",
   "version": "0.1.0",
-  "description": "Highpower ErgoChat — desktop chat and agent harness for Amazon Ergo on Bedrock",
+  "description": "Highpower ErgoChat \u2014 desktop chat and agent harness for Amazon Ergo on Bedrock",
   "main": "main.js",
   "scripts": {
     "start": "electron .",
@@ -9,8 +9,11 @@
     "dist": "electron-builder"
   },
   "keywords": [],
-  "author": "",
-  "license": "UNLICENSED",
+  "author": {
+    "name": "Highpower Security Products LLC",
+    "email": "dan@highpowersecurity.com"
+  },
+  "license": "Apache-2.0",
   "dependencies": {
     "@aws-sdk/client-bedrock-runtime": "^3.1185.0",
     "@aws-sdk/credential-providers": "^3.1185.0",
@@ -31,25 +34,55 @@
       "preload.js",
       "src/**",
       "renderer/**",
-      "package.json"
+      "package.json",
+      "LICENSE",
+      "NOTICE"
     ],
     "mac": {
       "target": [
-        "dmg"
+        {
+          "target": "dmg",
+          "arch": [
+            "x64",
+            "arm64"
+          ]
+        }
       ],
       "category": "public.app-category.developer-tools"
     },
     "win": {
       "target": [
-        "nsis"
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
       ]
     },
     "linux": {
       "target": [
-        "AppImage",
-        "deb"
+        {
+          "target": "AppImage",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "deb",
+          "arch": [
+            "x64"
+          ]
+        }
       ],
-      "category": "Development"
-    }
+      "category": "Development",
+      "maintainer": "Highpower Security Products LLC <dan@highpowersecurity.com>"
+    },
+    "artifactName": "${productName}-${version}-${os}-${arch}.${ext}"
+  },
+  "homepage": "https://github.com/danoplus-svg/ErgoChat",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/danoplus-svg/ErgoChat.git"
   }
 }

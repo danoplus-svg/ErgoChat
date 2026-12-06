@@ -17,9 +17,9 @@ function makeClient(settings, apiKey, localKey, claudeKey) {
   if (settings.provider === 'local') return new OpenAICompatClient({ baseUrl: settings.localChatUrl, apiKey: localKey });
   const cfg = { region: settings.region || 'us-east-1' };
   if (apiKey) {
-    process.env.AWS_BEARER_TOKEN_BEDROCK = apiKey;
+    cfg.token = { token: apiKey };
+    cfg.authSchemePreference = ['httpBearerAuth'];
   } else {
-    delete process.env.AWS_BEARER_TOKEN_BEDROCK;
     if (settings.profile) {
       const { fromIni } = require('@aws-sdk/credential-providers');
       cfg.credentials = fromIni({ profile: settings.profile });
