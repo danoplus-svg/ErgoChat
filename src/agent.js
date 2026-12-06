@@ -16,13 +16,18 @@ function readNotes(workspace) {
   } catch { return ''; }
 }
 
-function systemPrompt(settings, subagent) {
+function systemPrompt(settings, subagent, delegated = false) {
+  const identity = isClaude(settings)
+    ? 'You are Claude, an AI assistant developed by Anthropic,'
+    : isLocal(settings)
+      ? 'You are a capable coding assistant powered by a local model,'
+      : 'You are Amazon Ergo,';
   const base = [
-    subagent
-      ? 'You are a read-only research helper inside Highpower ErgoChat. Investigate the task using your tools, then reply with a concise, factual summary of what you found (file paths and line numbers where useful). You cannot change anything.'
-      : (isClaude(settings) ? 'You are Claude, an AI assistant developed by Anthropic, running inside a desktop chat app called Highpower ErgoChat. Be concise and practical.'
-        : isLocal(settings) ? 'You are a capable coding assistant running inside a desktop chat app called Highpower ErgoChat, powered by a local model. Be concise and practical.'
-        : 'You are Amazon Ergo, running inside a desktop chat app called Highpower ErgoChat. Be concise and practical.'),
+    subagent === 'write'
+      ? 'You are a delegated coding worker inside Highpower ErgoChat. Complete the task using your tools, then reply with a concise summary of what you changed and how you verified it (file paths and test results where useful). Writes and commands may require user approval.'
+      : subagent
+        ? 'You are a read-only research helper inside Highpower ErgoChat. Investigate the task using your tools, then reply with a concise, factual summary of what you found (file paths and line numbers where useful). You cannot change anything.'
+        : `${identity} running inside a desktop chat app called Highpower ErgoChat. Be concise and practical.`,
     `The user's operating system is ${osName()}.`,
     settings.workspace
       ? `Your workspace folder is: ${settings.workspace}. Tool paths are relative to it. Look before you change things, keep edits small, and use search_files instead of reading many files.`
@@ -57,7 +62,9 @@ class Agent {
     this.ctx = {
       getSettings: this.getSettings, getSecret: this.getSecret, emit: (t, d) => this.emit(t, d),
       askUser: (q, o) => this.askUser(q, o), checkpoints: this.checkpoints, mcp: this.mcp,
-      tasks: this.tasks, signal: null, runSubagent: task => this.subagent(task),
+      tasks: this.tasks, signal: null,
+      runSubagent: task => this.subagent(task),
+      delegateTask: (task, opts) => this.delegateTask(task, opts),
     };
     this.toolbox = buildToolbox(this.ctx);
   }
@@ -106,16 +113,63 @@ class Agent {
     return text || (r.stopped ? '(The helper stopped before finishing.)' : '(The helper returned nothing.)');
   }
 
+  // A provider/model-aware worker. Read-only by default; write mode requires
+  // the user's approval for each mutating tool call. No MCP, no recursion.
+  async delegateTask(task, opts = {}) {
+    const parent = this.getSettings();
+    const provider = ['bedrock', 'claude', 'local'].includes(opts.provider) ? opts.provider : parent.provider;
+    const settings = { ...parent, provider };
+    if (opts.model) {
+      if (provider === 'local') settings.localChatModel = String(opts.model);
+      else if (provider === 'claude') settings.claudeModel = String(opts.model);
+      else settings.modelId = String(opts.model);
+    }
+    const allowWrites = opts.mode === 'write';
+    const model = activeModel(settings);
+    const label = `${provider}/${model}`;
+    this.emit('sub_step', `delegated worker started (${label}, ${allowWrites ? 'write' : 'read'}`);
+    const msgs = [{ role: 'user', content: [{ text: task }] }];
+    const before = { ...this.totals };
+    let r;
+    try {
+      r = await this.loop(msgs, {
+        signal: this.ctx.signal,
+        settings,
+        delegated: true,
+        allowWrites,
+        subagent: allowWrites ? 'write' : true,
+        maxTurns: SUB_TURNS,
+      });
+    } finally {
+      this.emit('sub_step', `delegated worker finished (${label})`);
+    }
+    const last = msgs[msgs.length - 1];
+    const text = last && last.role === 'assistant' ? last.content.filter(b => b.text).map(b => b.text).join('\n') : '';
+    const used = { input: this.totals.input - before.input, output: this.totals.output - before.output };
+    const body = text || (r.stopped ? '(The delegated worker stopped before finishing.)' : '(The delegated worker returned nothing.)');
+    return `[Delegated to ${label}, mode: ${allowWrites ? 'write' : 'read'}; tokens: ${used.input} in / ${used.output} out]
+${body}`;
+  }
+
   async execTool(tu, o) {
-    const tool = this.toolbox.find(tu.name, { subagent: o.subagent });
+    const tool = this.toolbox.find(tu.name, {
+      subagent: o.subagent === true,
+      delegated: !!o.delegated,
+      allowWrites: !!o.allowWrites,
+    });
     if (!tool) return { status: 'error', text: `Unknown or unavailable tool: ${tu.name}` };
-    const settings = this.getSettings();
+    const settings = o.settings || this.getSettings();
     let primary = '';
     try { primary = String((tool.primary && tool.primary(tu.input, this.ctx)) ?? ''); } catch {}
     const verdict = decide(parseRules(settings.rules), tu.name, primary);
     if (verdict === 'deny') return { status: 'error', text: 'Blocked by a deny rule in the user\'s settings.' };
-    const mustAsk = verdict === 'ask' || (verdict === 'default' && tool.approval && !settings.autoApprove);
-    if (mustAsk && !o.subagent) {
+    // Delegated write workers ALWAYS ask for every mutating tool, even with
+    // auto-approve on: the user asked for delegation, not silent writes from
+    // a second model. Read-only workers have no mutating tools to reach here.
+    const mustAsk = verdict === 'ask'
+      || (o.delegated && tool.approval)
+      || (verdict === 'default' && tool.approval && !settings.autoApprove);
+    if (mustAsk) {
       let preview = '';
       try { preview = tool.preview ? String(await tool.preview(tu.input, this.ctx)) : ''; }
       catch (e) { return { status: 'error', text: 'Error: ' + e.message }; }
@@ -132,19 +186,25 @@ class Agent {
 
   // Shared model/tool loop for the main chat and for subagents.
   async loop(messages, o) {
-    const quiet = o.subagent;
+    const quiet = !!o.subagent;
+    const delegated = !!o.delegated;
+    const settings = o.settings || this.getSettings();
+    const client = delegated ? this.makeClient(settings) : this.makeClient();
     for (let turn = 0; turn < o.maxTurns; turn++) {
       if (this.overCap()) return { stopped: 'cap' };
-      const settings = this.getSettings();
       const cmd = new this.Command({
         modelId: activeModel(settings),
         messages,
-        system: [{ text: systemPrompt(settings, o.subagent) }],
+        system: [{ text: systemPrompt(settings, o.subagent, delegated) }],
         inferenceConfig: { maxTokens: Number(settings.maxTokens) || 16000 },
-        toolConfig: this.toolbox.config({ subagent: o.subagent }),
+        toolConfig: this.toolbox.config({
+          subagent: o.subagent === true,
+          delegated,
+          allowWrites: !!o.allowWrites,
+        }),
       });
       const t0 = Date.now();
-      const res = await this.makeClient().send(cmd, { abortSignal: o.signal });
+      const res = await client.send(cmd, { abortSignal: o.signal });
 
       const blocks = [];
       let stopReason = '', tFirst = 0, outTokens = 0;

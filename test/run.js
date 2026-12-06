@@ -133,6 +133,16 @@ const ev = (...a) => a;
   assert.strictEqual(await run('run_subagent', { task: 'x' }), 'sub:x');
   assert.ok(!tb.list({ subagent: true }).some(t => t.approval || t.name === 'run_subagent' || t.name === 'todo_write'));
 
+  // delegated worker tool access: read by default; write mode allows mutating
+  // built-ins but never MCP, delegation, ask_user or todo_write.
+  const dRead = tb.list({ delegated: true, allowWrites: false }).map(t => t.name);
+  assert.ok(dRead.includes('read_file') && dRead.includes('search_files'));
+  for (const n of ['write_file', 'run_command', 'start_task', 'get_diagnostics', 'delegate_task', 'run_subagent', 'ask_user', 'todo_write']) assert.ok(!dRead.includes(n), 'delegated read has ' + n);
+  const dWrite = tb.list({ delegated: true, allowWrites: true }).map(t => t.name);
+  for (const n of ['read_file', 'write_file', 'edit_file', 'run_command', 'run_tests', 'start_task', 'get_diagnostics', 'git_commit']) assert.ok(dWrite.includes(n), 'delegated write missing ' + n);
+  for (const n of ['delegate_task', 'run_subagent', 'ask_user', 'todo_write']) assert.ok(!dWrite.includes(n), 'delegated write has ' + n);
+  assert.ok(!tb.list({ delegated: true, allowWrites: true }).some(t => t.mcp));
+
   // ---- permissions
   const rules = perms.parseRules('allow run_command git status\ndeny run_command sudo *\nask write_file\nallow write_file\n# c');
   assert.strictEqual(perms.decide(rules, 'run_command', 'git status'), 'allow');
@@ -219,6 +229,101 @@ const ev = (...a) => a;
   assert.match(m.calls[3].messages.at(-1).content[0].toolResult.content[0].text, /Unknown or unavailable tool/);
   assert.match(m.calls[4].messages.at(-1).content[0].toolResult.content[0].text, /found two/);
   assert.strictEqual(m.approvals.length, 0);
+
+  // delegate_task read: routes provider/model, excludes write tools, returns metadata
+  const turns = [
+    toolTurn('d0', 'delegate_task', { task: 'inspect a', provider: 'claude', model: 'claude-test', mode: 'read' }),
+    toolTurn('w1', 'read_file', { path: 'g.txt' }, { inputTokens: 10, outputTokens: 3 }),
+    toolTurn('w2', 'write_file', { path: 'x', content: 'y' }),
+    textTurn('worker found two', { inputTokens: 7, outputTokens: 2 }),
+    textTurn('delegated done'),
+  ];
+  let mainCalls = 0, workerCalls = 0;
+  const workerToolNames = [];
+  const routeClient = { send: async cmd => {
+    const isWorker = cmd.input.modelId === 'claude-test';
+    const idx = isWorker ? ++workerCalls : ++mainCalls;
+    if (isWorker) workerToolNames.push(...cmd.input.toolConfig.tools.map(t => t.toolSpec.name));
+    const t = turns[isWorker ? idx : (idx === 1 ? 0 : 4)];
+    if (!t) throw new Error('no scripted turn for ' + (isWorker ? 'worker' : 'main') + ' #' + idx);
+    return { stream: (async function* () { for (const e of t) yield e; })() };
+  } };
+  const settingsSeen = [];
+  m = mk(turns, {});
+  m.agent.makeClient = s => {
+    if (s && s.provider) settingsSeen.push(s.provider + '/' + (s.claudeModel || s.modelId));
+    return routeClient;
+  };
+  await m.agent.run('delegate this');
+  assert.ok(settingsSeen.includes('claude/claude-test'), 'worker should use claude/claude-test, got: ' + settingsSeen.join(', '));
+  const toolResult = m.agent.messages.at(-2).content[0].toolResult;
+  assert.strictEqual(toolResult.status, 'success');
+  assert.match(toolResult.content[0].text, /Delegated to claude\/claude-test, mode: read/);
+  assert.match(toolResult.content[0].text, /tokens: 117 in \/ 25 out/); // all worker turns are billed to the parent chat
+  assert.match(toolResult.content[0].text, /worker found two/);
+  assert.ok(workerToolNames.includes('read_file'));
+  assert.ok(!workerToolNames.includes('write_file'));
+  assert.ok(!workerToolNames.includes('delegate_task'));
+  assert.ok(!workerToolNames.includes('run_subagent'));
+
+  // delegate_task write mode: approval is required, denial prevents the write.
+  const turnsW = [
+    toolTurn('d0', 'delegate_task', { task: 'create x', provider: 'claude', model: 'claude-worker', mode: 'write' }),
+    toolTurn('w1', 'write_file', { path: 'delegated.txt', content: 'hello' }),
+    textTurn('worker wrote', { inputTokens: 5, outputTokens: 2 }),
+    textTurn('done'),
+  ];
+  let mainIdx = 0, workerIdx = 0;
+  const clientW = { send: async cmd => {
+    const worker = cmd.input.modelId === 'claude-worker';
+    const idx = worker ? ++workerIdx : ++mainIdx;
+    const t = turnsW[worker ? idx : (idx === 1 ? 0 : 3)];
+    if (!t) throw new Error('missing scripted turn');
+    return { stream: (async function* () { for (const e of t) yield e; })() };
+  } };
+  m = mk(turnsW, { approve: false });
+  m.agent.makeClient = () => clientW;
+  await m.agent.run('delegate write');
+  assert.ok(m.approvals.some(a => a.tool === 'write_file' && /delegated\.txt/.test(a.primary)));
+  assert.ok(!fs.existsSync(path.join(ws, 'delegated.txt')), 'denied delegated write must not touch disk');
+  const wres = m.agent.messages.at(-2).content[0].toolResult;
+  assert.match(wres.content[0].text, /Delegated to claude\/claude-worker, mode: write/);
+  assert.match(wres.content[0].text, /worker wrote/);
+
+  // delegate_task defaults: current provider/model, read mode; write mode is approval-gated.
+  {
+    const calls = [];
+    const baseSettings = { ...settings, provider: 'local', localChatModel: 'local-current', priceIn: 1, priceOut: 1, rules: '', autoApprove: false };
+    const agent2 = new Agent({
+      getSettings: () => baseSettings, getSecret: () => '', makeClient: s => ({ send: async cmd => {
+        calls.push({ settings: s, cmd: cmd.input });
+        return { stream: (async function* () {
+          yield { contentBlockDelta: { contentBlockIndex: 0, delta: { text: 'done' } } };
+          yield { messageStop: { stopReason: 'end_turn' } };
+          yield { metadata: { usage: { inputTokens: 1, outputTokens: 1 } } };
+        })() };
+      } }),
+      emit: () => {}, approve: async () => false, askUser: async () => '', Command: Cmd,
+      checkpoints: new Checkpoints(), mcp, tasks,
+    });
+    const res = await agent2.ctx.delegateTask('look', {});
+    assert.strictEqual(calls[0].settings.provider, 'local');
+    assert.strictEqual(calls[0].cmd.modelId, 'local-current');
+    assert.match(res, /Delegated to local\/local-current, mode: read/);
+    assert.ok(calls[0].cmd.toolConfig.tools.some(t => t.toolSpec.name === 'read_file'));
+    assert.ok(!calls[0].cmd.toolConfig.tools.some(t => t.toolSpec.name === 'write_file'));
+
+    // A write worker always asks for mutating tools, even with auto-approve on.
+    calls.length = 0;
+    baseSettings.autoApprove = true;
+    await agent2.ctx.delegateTask('write', { mode: 'write' });
+    assert.ok(calls[0].cmd.toolConfig.tools.some(t => t.toolSpec.name === 'write_file'));
+    assert.ok(!calls[0].cmd.toolConfig.tools.some(t => t.toolSpec.name === 'delegate_task'));
+    const writeWorker = agent2.toolbox.find('write_file', { delegated: true, allowWrites: true });
+    const denied = await agent2.execTool({ toolUseId: 'dw1', name: 'write_file', input: { path: 'auto.txt', content: 'x' } }, { delegated: true, allowWrites: true, settings: baseSettings });
+    assert.strictEqual(denied.status, 'error');
+    assert.match(denied.text, /denied/);
+  }
 
   // spend cap: stops mid-run, keeps the history valid
   settings.spendCap = 0.0001; // $100 per million-token scale => first turn exceeds it

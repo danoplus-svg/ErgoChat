@@ -43,4 +43,24 @@ module.exports = [
     approval: false, readOnly: false, subagentOnly: false, noSubagent: true, primary: () => '',
     async run(i, ctx) { return await ctx.runSubagent(String(i.task || '')); },
   },
+  {
+    name: 'delegate_task',
+    description: 'Delegate a self-contained job to another model/provider with its own clean context. provider can be bedrock, claude, or local; omit it to use the current provider. model optionally overrides the provider\'s configured model. mode is "read" (default: inspect only, cannot change anything) or "write" (can edit files and run commands, but each mutating action goes through the normal user approval flow). The worker cannot use MCP or delegate further. Returns a summary plus provider/model and token usage.',
+    schema: {
+      type: 'object',
+      properties: {
+        task: { type: 'string', description: 'Everything the worker needs to know, written as a complete brief' },
+        provider: { type: 'string', enum: ['bedrock', 'claude', 'local'], description: 'Provider to run the worker on; default current provider' },
+        model: { type: 'string', description: 'Optional model ID/name override for that provider' },
+        mode: { type: 'string', enum: ['read', 'write'], description: 'read (default) or write; write requires approval for edits/commands' },
+      },
+      required: ['task'],
+    },
+    approval: false, readOnly: false, noSubagent: true, primary: i => (i.provider || '') + (i.model ? ' ' + i.model : ''),
+    async run(i, ctx) {
+      const task = String(i.task || '').trim();
+      if (!task) throw new Error('task is required');
+      return await ctx.delegateTask(task, { provider: i.provider, model: i.model, mode: i.mode });
+    },
+  },
 ];

@@ -71,7 +71,7 @@ app.whenReady().then(() => {
   agent = new Agent({
     getSettings: () => settings,
     getSecret: field => secret(field + 'Enc'),
-    makeClient: () => makeClient(settings, secret('apiKeyEnc'), secret('localChatKeyEnc'), secret('claudeApiKeyEnc')),
+    makeClient: s => makeClient(s || settings, secret('apiKeyEnc'), secret('localChatKeyEnc'), secret('claudeApiKeyEnc')),
     emit,
     approve: req => new Promise(resolve => {
       const id = ++seq;

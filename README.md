@@ -28,13 +28,14 @@ Shell: run_command, run_tests. Git: git_status, git_diff, git_log, git_commit (n
 Background tasks: start_task, read_task_output, list_tasks, stop_task for dev servers, watch builds and other long-running commands. Output is buffered (2 MB per task) and can be read incrementally. Tasks survive chat turns and are stopped when the app quits.
 Diagnostics: get_diagnostics runs a compiler/linter and reports structured file/line/column diagnostics. Auto-detects npm run build or npx tsc --noEmit, or pass a command.
 Web: web_fetch (public sites only), web_search (needs a Brave Search key), ask_local_model (needs a local OpenAI-compatible URL, e.g. LM Studio http://localhost:1234/v1).
-Helpers: todo_write (checklist panel), ask_user (question card), remember_note (appends to ERGO.md), run_subagent (read-only helper with its own context).
+Helpers: todo_write (checklist panel), ask_user (question card), remember_note (appends to ERGO.md), run_subagent (read-only helper with its own context), delegate_task (route a job to another provider/model; read-only by default, optional approval-gated write mode).
 MCP: paste servers as JSON in Settings, e.g. {"mcpServers":{"fs":{"command":"npx","args":["-y","@modelcontextprotocol/server-filesystem","/path"]}}}. Their tools appear as server__tool and ask for approval unless the server marks them read-only.
 
 ## Safety
 - Writes, edits, commands, background-task start/stop, diagnostics, commits, notes and MCP tools ask first (Allow / Always allow / Deny), unless Auto-approve is on.
 - Rules in Settings, one per line: `allow|deny|ask <tool or *> [pattern]`. deny beats ask beats allow, even with Auto-approve. Allow rules never match chained shell commands (; & | > < ` $( ). This applies to start_task as well.
 - File tools stay inside the workspace. Background tasks run in the workspace or a chosen subdirectory and are not sandboxed beyond that. Undo reverts the last file change made by file tools (not by shell commands or background tasks).
+- Delegated workers are one level deep and never receive MCP tools or delegation tools. Read workers are restricted to read-only tools. Write workers always ask for approval before every mutating action, even with Auto-approve on; deny rules still apply. Delegated worker token usage counts toward the parent chat's spend cap.
 - ERGO.md in the workspace is added to the system prompt of every chat there.
 - Spend cap per chat in Settings stops a run when reached.
 - Content from files, web pages and tools is treated as untrusted data.
