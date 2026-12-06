@@ -1,7 +1,9 @@
 const $ = id => document.getElementById(id);
-const log = $('log'), input = $('input'), sendBtn = $('btn-send');
+const log = $('log'), input = $('input'), sendBtn = $('btn-send'), stopBtn = $('btn-stop');
 let settings = {}, busy = false, activeId = null, chatList = [];
 let curBot = null, curThink = null, toolEls = {}, askEls = {};
+const queue = new MessageQueue();
+let queuePaused = false;
 const meter = { liveStart: 0, liveChars: 0, last: 0, sumTok: 0, sumMs: 0, ttft: 0 };
 let usage = { input: 0, output: 0 };
 
@@ -16,7 +18,13 @@ function md(s) {
 }
 function scroll() { log.scrollTop = log.scrollHeight; }
 function add(cls, html) { const d = document.createElement('div'); d.className = cls; d.innerHTML = html; log.appendChild(d); scroll(); return d; }
-function setBusy(b) { busy = b; sendBtn.textContent = b ? 'Stop' : 'Send'; document.body.classList.toggle('busy', b); }
+function setBusy(b) {
+  busy = b;
+  sendBtn.textContent = b ? 'Queue' : 'Send';
+  sendBtn.title = b ? 'Queue this message to send when the current run finishes' : 'Send message';
+  stopBtn.hidden = !b;
+  document.body.classList.toggle('busy', b);
+}
 function ago(t) {
   const m = Math.floor((Date.now() - t) / 60000);
   if (m < 1) return 'just now'; if (m < 60) return m + ' min ago';
@@ -91,7 +99,8 @@ function clearView() { log.innerHTML = ''; toolEls = {}; askEls = {}; curBot = c
 async function newChat() {
   if (busy) return;
   const r = await window.api.newChat(); if (!r) return;
-  activeId = r.id; clearView(); usage = { input: 0, output: 0 }; renderUsage(); chatList = await window.api.listChats(); renderChats(); input.focus();
+  activeId = r.id; clearView(); usage = { input: 0, output: 0 }; renderUsage(); chatList = await window.api.listChats(); renderChats(); renderQueue(); input.focus();
+  if (!queuePaused) await drainQueue();
 }
 async function openChat(id) {
   if (busy || id === activeId) return;
@@ -99,7 +108,8 @@ async function openChat(id) {
   activeId = c.id; clearView();
   for (const ev of c.log) handle(ev.type, ev.data, true);
   curBot = curThink = null;
-  usage = c.totals || { input: 0, output: 0 }; renderUsage(); renderChats(); scroll();
+  usage = c.totals || { input: 0, output: 0 }; renderUsage(); renderChats(); renderQueue(); scroll();
+  if (!queuePaused) await drainQueue();
 }
 
 // ---------- events
@@ -176,20 +186,96 @@ function renderTodos(list) {
   }
 }
 
-// ---------- sending
-async function send() {
-  if (busy) { await window.api.cancel(); return; }
-  const text = input.value.trim(); if (!text) return;
-  input.value = ''; handle('user', text, false); setBusy(true);
+// ---------- queued messages
+function queueButton(label, title, fn) {
+  const b = document.createElement('button'); b.type = 'button'; b.textContent = label; b.title = title;
+  b.onclick = () => { fn(); renderQueue(); };
+  return b;
+}
+function renderQueue() {
+  const box = $('queue'), list = $('queue-list');
+  const items = queue.list().filter(x => x.chatId === activeId);
+  box.hidden = !items.length;
+  list.innerHTML = '';
+  for (const item of items) {
+    const li = document.createElement('li');
+    if (item.paused) li.className = 'paused';
+    const text = document.createElement('span'); text.className = 'qtext'; text.textContent = item.text;
+    const controls = document.createElement('span'); controls.className = 'qcontrols';
+    controls.append(
+      queueButton('↑', 'Move up', () => queue.move(item.id, -1)),
+      queueButton('↓', 'Move down', () => queue.move(item.id, 1)),
+      queueButton(item.paused ? 'Resume' : 'Pause', item.paused ? 'Resume this queued message' : 'Pause this queued message', () => queue.pause(item.id)),
+      queueButton('✕', 'Remove from queue', () => queue.remove(item.id)),
+    );
+    li.append(text, controls);
+    list.appendChild(li);
+  }
+  $('queue-status').textContent = items.length ? `${items.length} queued${queuePaused ? ' · paused' : ''}` : '';
+  $('queue-clear').textContent = queuePaused ? 'Resume queue' : 'Clear';
+}
+
+// ---------- sending / queue draining
+async function submit(text, queuedItem) {
+  handle('user', text, false); setBusy(true);
   meter.liveStart = 0;
   const r = await window.api.send(text);
   setBusy(false); curBot = curThink = null; meter.liveStart = 0; renderMeter(0);
-  if (!r.ok) add('msg err', esc(r.error || 'Request failed'));
   chatList = await window.api.listChats();
-  if (!activeId && chatList[0]) activeId = chatList[0].id;
+  if (!activeId && chatList[0]) {
+    activeId = chatList[0].id;
+    queue.adopt(null, activeId); // first message created the chat
+  }
   renderChats();
+  if (!r.ok) {
+    if (queuedItem) queue.prepend({ ...queuedItem, chatId: activeId, paused: !!r.cancelled });
+    add('msg err', esc(r.error || 'Request failed'));
+    if (!r.cancelled) {
+      queuePaused = true;
+      if (queue.length) add('msg err', 'Queue paused after an error. Fix the issue, then resume from the queue panel.');
+    }
+  } else {
+    queuePaused = false;
+  }
+  renderQueue();
+  if (!queuePaused) await drainQueue();
+}
+async function drainQueue() {
+  if (busy || queuePaused) return;
+  const item = queue.next(activeId);
+  if (!item) { renderQueue(); return; }
+  queue.remove(item.id);
+  renderQueue();
+  await submit(item.text, item);
+}
+async function send() {
+  const text = input.value.trim();
+  if (busy) {
+    if (!text) return;
+    queue.enqueue(text, activeId);
+    input.value = '';
+    renderQueue();
+    return;
+  }
+  if (!text) return;
+  input.value = '';
+  queuePaused = false; // an explicit send resumes the queue
+  await submit(text);
 }
 sendBtn.onclick = send;
+stopBtn.onclick = async () => {
+  if (!busy) return;
+  queuePaused = true;
+  await window.api.cancel();
+  renderQueue();
+};
+$('queue-clear').onclick = () => {
+  if (queuePaused) { queuePaused = false; renderQueue(); drainQueue(); }
+  else {
+    for (const item of queue.list()) if (item.chatId === activeId) queue.remove(item.id);
+    renderQueue();
+  }
+};
 input.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } });
 $('btn-new').onclick = newChat;
 $('btn-workspace').onclick = async () => { settings = await window.api.chooseWorkspace(); renderBar(); };
@@ -248,7 +334,7 @@ $('ok').onclick = async e => {
 
 // ---------- start
 (async () => {
-  settings = await window.api.getSettings(); renderBar(); renderUsage(); renderMeter(0);
+  settings = await window.api.getSettings(); renderBar(); renderUsage(); renderMeter(0); renderQueue();
   chatList = await window.api.listChats(); renderChats();
   if (settings.mcpSummary) add('msg err', esc(settings.mcpSummary));
   input.focus();

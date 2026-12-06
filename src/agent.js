@@ -163,12 +163,7 @@ ${body}`;
     try { primary = String((tool.primary && tool.primary(tu.input, this.ctx)) ?? ''); } catch {}
     const verdict = decide(parseRules(settings.rules), tu.name, primary);
     if (verdict === 'deny') return { status: 'error', text: 'Blocked by a deny rule in the user\'s settings.' };
-    // Delegated write workers ALWAYS ask for every mutating tool, even with
-    // auto-approve on: the user asked for delegation, not silent writes from
-    // a second model. Read-only workers have no mutating tools to reach here.
-    const mustAsk = verdict === 'ask'
-      || (o.delegated && tool.approval)
-      || (verdict === 'default' && tool.approval && !settings.autoApprove);
+    const mustAsk = verdict === 'ask' || (verdict === 'default' && tool.approval && !settings.autoApprove);
     if (mustAsk) {
       let preview = '';
       try { preview = tool.preview ? String(await tool.preview(tu.input, this.ctx)) : ''; }

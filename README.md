@@ -16,7 +16,8 @@ Use the header menu to choose the provider.
 
 ## Window
 - Left: chat history (saved on disk, click to reopen, ✕ to delete, ＋ New chat).
-- Above the chat: tokens/sec meter. live = estimate while streaming, last/avg = exact (Bedrock token counts / generation time), first-token time.
+- Above the chat: provider selector, Auto-approve, and the tokens/sec meter. live = estimate while streaming, last/avg = exact (Bedrock token counts / generation time), first-token time.
+- While a run is active, Send becomes Queue: type more messages and they are listed below the chat, then sent one at a time when each run finishes. Queued items can be paused, reordered, removed, or cleared per chat. Stop pauses the queue; Resume queue continues it.
 - Header: workspace folder, Auto-approve, tokens + cost (with spend cap), Undo.
 
 ## Local models
@@ -35,7 +36,7 @@ MCP: paste servers as JSON in Settings, e.g. {"mcpServers":{"fs":{"command":"npx
 - Writes, edits, commands, background-task start/stop, diagnostics, commits, notes and MCP tools ask first (Allow / Always allow / Deny), unless Auto-approve is on.
 - Rules in Settings, one per line: `allow|deny|ask <tool or *> [pattern]`. deny beats ask beats allow, even with Auto-approve. Allow rules never match chained shell commands (; & | > < ` $( ). This applies to start_task as well.
 - File tools stay inside the workspace. Background tasks run in the workspace or a chosen subdirectory and are not sandboxed beyond that. Undo reverts the last file change made by file tools (not by shell commands or background tasks).
-- Delegated workers are one level deep and never receive MCP tools or delegation tools. Read workers are restricted to read-only tools. Write workers always ask for approval before every mutating action, even with Auto-approve on; deny rules still apply. Delegated worker token usage counts toward the parent chat's spend cap.
+- Delegated workers are one level deep and never receive MCP tools or delegation tools. Read workers are restricted to read-only tools. Write workers follow the same approval rules as the main chat: Auto-approve skips prompts for them too, while ask rules still prompt and deny rules still block. Delegated worker token usage counts toward the parent chat's spend cap.
 - ERGO.md in the workspace is added to the system prompt of every chat there.
 - Spend cap per chat in Settings stops a run when reached.
 - Content from files, web pages and tools is treated as untrusted data.

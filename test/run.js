@@ -143,6 +143,31 @@ const ev = (...a) => a;
   for (const n of ['delegate_task', 'run_subagent', 'ask_user', 'todo_write']) assert.ok(!dWrite.includes(n), 'delegated write has ' + n);
   assert.ok(!tb.list({ delegated: true, allowWrites: true }).some(t => t.mcp));
 
+  // ---- message queue (renderer FIFO)
+  {
+    const { MessageQueue } = require('../src/queue');
+    const q = new MessageQueue();
+    const a = q.enqueue('first', 'chat1');
+    const b = q.enqueue('second', 'chat1');
+    const c = q.enqueue('other chat', 'chat2');
+    q.enqueue('new chat', null);
+    assert.strictEqual(q.length, 4);
+    assert.strictEqual(q.next('chat1').text, 'first');
+    assert.strictEqual(q.next('chat2').text, 'other chat');
+    assert.strictEqual(q.pause(a.id), true);
+    assert.strictEqual(q.next('chat1').text, 'second');
+    assert.strictEqual(q.move(b.id, 1), true);
+    assert.strictEqual(q.next('chat1').text, 'second'); // moved after c, still next unpaused chat1 item
+    q.adopt(null, 'chat1');
+    assert.strictEqual(q.list().filter(x => x.chatId === 'chat1').length, 3);
+    assert.strictEqual(q.remove(c.id), true);
+    assert.strictEqual(q.remove('missing'), false);
+    q.clear();
+    assert.strictEqual(q.length, 0);
+    const x = q.enqueue('x', 'c'); q.dequeue(); q.prepend(x);
+    assert.strictEqual(q.peek().text, 'x');
+  }
+
   // ---- permissions
   const rules = perms.parseRules('allow run_command git status\ndeny run_command sudo *\nask write_file\nallow write_file\n# c');
   assert.strictEqual(perms.decide(rules, 'run_command', 'git status'), 'allow');
@@ -313,16 +338,21 @@ const ev = (...a) => a;
     assert.ok(calls[0].cmd.toolConfig.tools.some(t => t.toolSpec.name === 'read_file'));
     assert.ok(!calls[0].cmd.toolConfig.tools.some(t => t.toolSpec.name === 'write_file'));
 
-    // A write worker always asks for mutating tools, even with auto-approve on.
+    // Auto-approve applies to delegated write workers too.
     calls.length = 0;
     baseSettings.autoApprove = true;
     await agent2.ctx.delegateTask('write', { mode: 'write' });
     assert.ok(calls[0].cmd.toolConfig.tools.some(t => t.toolSpec.name === 'write_file'));
     assert.ok(!calls[0].cmd.toolConfig.tools.some(t => t.toolSpec.name === 'delegate_task'));
-    const writeWorker = agent2.toolbox.find('write_file', { delegated: true, allowWrites: true });
-    const denied = await agent2.execTool({ toolUseId: 'dw1', name: 'write_file', input: { path: 'auto.txt', content: 'x' } }, { delegated: true, allowWrites: true, settings: baseSettings });
-    assert.strictEqual(denied.status, 'error');
-    assert.match(denied.text, /denied/);
+    const auto = await agent2.execTool({ toolUseId: 'dw1', name: 'write_file', input: { path: 'auto.txt', content: 'x' } }, { delegated: true, allowWrites: true, settings: baseSettings });
+    assert.strictEqual(auto.status, 'success');
+    assert.strictEqual(fs.readFileSync(path.join(ws, 'auto.txt'), 'utf8'), 'x');
+    // Ask rules still force a prompt for delegated writes.
+    baseSettings.autoApprove = false;
+    baseSettings.rules = 'ask write_file';
+    const asked = await agent2.execTool({ toolUseId: 'dw2', name: 'write_file', input: { path: 'auto2.txt', content: 'y' } }, { delegated: true, allowWrites: true, settings: baseSettings });
+    assert.strictEqual(asked.status, 'error');
+    assert.match(asked.text, /denied/);
   }
 
   // spend cap: stops mid-run, keeps the history valid

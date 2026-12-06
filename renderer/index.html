@@ -9,8 +9,6 @@
 <body>
 <header>
   <button id="btn-workspace" title="Choose the folder Ergo may work in">📁 <span id="ws-label">No workspace</span></button>
-  <select id="provider" title="Which model answers"><option value="bedrock">Ergo (Bedrock)</option><option value="claude">Claude (Anthropic)</option><option value="local">Local model</option></select>
-  <label class="toggle" title="Skip approval prompts (deny rules still apply)"><input type="checkbox" id="auto"> Auto-approve</label>
   <span class="spacer"></span>
   <span id="usage" title="Tokens and estimated cost for this chat">0 in · 0 out · $0.0000</span>
   <button id="btn-undo" title="Undo the last file change Ergo made" disabled>↶ Undo (0)</button>
@@ -22,6 +20,12 @@
     <div id="chats"></div>
   </aside>
   <section id="chat">
+    <div id="chat-controls">
+      <select id="provider" title="Which model answers"><option value="bedrock">Ergo (Bedrock)</option><option value="claude">Claude (Anthropic)</option><option value="local">Local model</option></select>
+      <label class="toggle" title="Skip approval prompts, including delegated write workers (deny rules still apply)"><input type="checkbox" id="auto"> Auto-approve</label>
+      <span class="spacer"></span>
+      <span id="queue-status" class="hint"></span>
+    </div>
     <div id="meter" title="Output speed. Live is estimated while streaming; last and avg use exact token counts.">
       <span class="m-label">⚡ Speed</span>
       <span>live <b id="m-live">—</b></span>
@@ -32,9 +36,14 @@
     </div>
     <main id="log"></main>
     <div id="todos" hidden></div>
+    <div id="queue" hidden>
+      <div class="queue-head"><span>Queued messages</span><button type="button" id="queue-clear">Clear</button></div>
+      <ol id="queue-list"></ol>
+    </div>
     <footer>
       <textarea id="input" rows="2" placeholder="Message Ergo…  (Enter to send, Shift+Enter for a new line)"></textarea>
       <button id="btn-send">Send</button>
+      <button id="btn-stop" hidden>Stop</button>
     </footer>
   </section>
 </div>
@@ -50,7 +59,7 @@
       <label>Bedrock API key <input name="apiKey" type="password" id="apikey" placeholder="leave blank to keep the saved key"></label>
       <div class="row"><span id="keystate"></span><button type="button" id="clearkey">Remove saved key</button></div>
       <h4>Claude (Anthropic)</h4>
-      <div class="hint">Use the header menu to switch to Claude. Get an API key from console.anthropic.com. Claude models support tools, streaming and optional extended thinking.</div>
+      <div class="hint">Use the menu above the chat to switch to Claude. Get an API key from console.anthropic.com. Claude models support tools, streaming and optional extended thinking.</div>
       <label>Anthropic API key <input name="claudeApiKey" type="password" id="claudekey" placeholder="leave blank to keep the saved key"></label>
       <div class="row"><span id="claudekeystate"></span><button type="button" id="clearclaudekey">Remove saved key</button></div>
       <label>Claude model <input name="claudeModel" placeholder="claude-sonnet-4-5"></label>
@@ -61,7 +70,7 @@
       <label>Claude price per M output tokens ($) <input name="claudePriceOut" type="number" step="0.01"></label>
       <label>Max output tokens <input name="maxTokens" type="number" min="256"></label>
       <h4>Local model (OpenAI-compatible server)</h4>
-      <div class="hint">Use the header menu to switch between Ergo and the local model. Works with LM Studio (http://localhost:1234/v1), Unsloth Studio, llama.cpp server, Ollama (http://localhost:11434/v1) and similar. Pick a model that supports tool calling.</div>
+      <div class="hint">Use the menu above the chat to switch between Ergo and the local model. Works with LM Studio (http://localhost:1234/v1), Unsloth Studio, llama.cpp server, Ollama (http://localhost:11434/v1) and similar. Pick a model that supports tool calling.</div>
       <label>Server URL <input name="localChatUrl" placeholder="http://localhost:1234/v1"></label>
       <label>Model <input name="localChatModel" list="localmodels" placeholder="click Detect models, or type the name"></label>
       <datalist id="localmodels"></datalist>
@@ -86,6 +95,7 @@
     <div class="row end"><button value="cancel" type="button" id="cancel">Cancel</button><button value="ok" id="ok">Save</button></div>
   </form>
 </dialog>
+<script src="../src/queue.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
