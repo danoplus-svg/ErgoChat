@@ -166,6 +166,29 @@ const ev = (...a) => a;
     assert.strictEqual(q.length, 0);
     const x = q.enqueue('x', 'c'); q.dequeue(); q.prepend(x);
     assert.strictEqual(q.peek().text, 'x');
+
+    // inline edit: update text; empty edits are ignored
+    const e1 = q.enqueue('original', 'c');
+    assert.strictEqual(q.update(e1.id, '  edited  '), true);
+    assert.strictEqual(q.list().find(i => i.id === e1.id).text, 'edited');
+    assert.strictEqual(q.update(e1.id, '   '), false);
+    assert.strictEqual(q.list().find(i => i.id === e1.id).text, 'edited');
+    assert.strictEqual(q.update('missing', 'x'), false);
+
+    // drag-and-drop reorder via moveTo
+    q.clear();
+    const da = q.enqueue('a', 'c'), db = q.enqueue('b', 'c'), dc = q.enqueue('c', 'c');
+    assert.strictEqual(q.moveTo(dc.id, 1), true);
+    assert.deepStrictEqual(q.list().map(i => i.text), ['a', 'c', 'b']);
+    assert.strictEqual(q.moveTo(da.id, 999), true); // clamps to end
+    assert.deepStrictEqual(q.list().map(i => i.text), ['c', 'b', 'a']);
+    assert.strictEqual(q.moveTo(da.id, -5), true);  // clamps to start
+    assert.deepStrictEqual(q.list().map(i => i.text), ['a', 'c', 'b']);
+    assert.strictEqual(q.moveTo('missing', 0), false);
+    assert.strictEqual(q.moveTo(db.id, 2), true); // already at index 2: no change
+    assert.deepStrictEqual(q.list().map(i => i.text), ['a', 'c', 'b']);
+    assert.strictEqual(q.moveTo(db.id, 0), true);
+    assert.deepStrictEqual(q.list().map(i => i.text), ['b', 'a', 'c']);
   }
 
   // ---- permissions

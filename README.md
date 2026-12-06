@@ -17,7 +17,7 @@ Use the header menu to choose the provider.
 ## Window
 - Left: chat history (saved on disk, click to reopen, ✕ to delete, ＋ New chat).
 - Above the chat: provider selector, Auto-approve, and the tokens/sec meter. live = estimate while streaming, last/avg = exact (Bedrock token counts / generation time), first-token time.
-- While a run is active, Send becomes Queue: type more messages and they are listed below the chat, then sent one at a time when each run finishes. Queued items can be paused, reordered, removed, or cleared per chat. Stop pauses the queue; Resume queue continues it.
+- While a run is active, Send becomes Queue: type more messages and they are listed below the chat, then sent one at a time when each run finishes. Queued items can be edited (double-click or Edit; Enter saves, Esc cancels), reordered by drag-and-drop or arrow buttons, paused, removed, or cleared per chat. Stop pauses the queue; Resume queue continues it.
 - Header: workspace folder, Auto-approve, tokens + cost (with spend cap), Undo.
 
 ## Local models

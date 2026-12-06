@@ -4,6 +4,7 @@ let settings = {}, busy = false, activeId = null, chatList = [];
 let curBot = null, curThink = null, toolEls = {}, askEls = {};
 const queue = new MessageQueue();
 let queuePaused = false;
+let editingQueueId = null;
 const meter = { liveStart: 0, liveChars: 0, last: 0, sumTok: 0, sumMs: 0, ttft: 0 };
 let usage = { input: 0, output: 0 };
 
@@ -199,20 +200,80 @@ function renderQueue() {
   list.innerHTML = '';
   for (const item of items) {
     const li = document.createElement('li');
-    if (item.paused) li.className = 'paused';
-    const text = document.createElement('span'); text.className = 'qtext'; text.textContent = item.text;
+    li.dataset.id = item.id;
+    li.draggable = editingQueueId !== item.id;
+    if (item.paused) li.classList.add('paused');
+    if (item.id === editingQueueId) {
+      const editor = document.createElement('textarea');
+      editor.className = 'qedit';
+      editor.value = item.text;
+      editor.rows = Math.min(8, Math.max(2, item.text.split('\n').length));
+      const save = () => { queue.update(item.id, editor.value); editingQueueId = null; renderQueue(); };
+      const cancel = () => { editingQueueId = null; renderQueue(); };
+      editor.addEventListener('keydown', e => {
+        if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); save(); }
+        else if (e.key === 'Escape') { e.preventDefault(); cancel(); }
+      });
+      const controls = document.createElement('span'); controls.className = 'qcontrols';
+      controls.append(queueButton('Save', 'Save edit (Enter)', save), queueButton('Cancel', 'Cancel edit (Esc)', cancel));
+      li.append(editor, controls);
+      setTimeout(() => { editor.focus(); editor.setSelectionRange(editor.value.length, editor.value.length); }, 0);
+      list.appendChild(li);
+      continue;
+    }
+    const grip = document.createElement('span'); grip.className = 'qgrip'; grip.textContent = '⠿'; grip.title = 'Drag to reorder';
+    const text = document.createElement('span'); text.className = 'qtext'; text.textContent = item.text; text.title = 'Double-click to edit';
+    text.ondblclick = () => { editingQueueId = item.id; renderQueue(); };
     const controls = document.createElement('span'); controls.className = 'qcontrols';
     controls.append(
       queueButton('↑', 'Move up', () => queue.move(item.id, -1)),
       queueButton('↓', 'Move down', () => queue.move(item.id, 1)),
+      queueButton('Edit', 'Edit this message', () => { editingQueueId = item.id; renderQueue(); }),
       queueButton(item.paused ? 'Resume' : 'Pause', item.paused ? 'Resume this queued message' : 'Pause this queued message', () => queue.pause(item.id)),
       queueButton('✕', 'Remove from queue', () => queue.remove(item.id)),
     );
-    li.append(text, controls);
+    li.append(grip, text, controls);
     list.appendChild(li);
   }
   $('queue-status').textContent = items.length ? `${items.length} queued${queuePaused ? ' · paused' : ''}` : '';
   $('queue-clear').textContent = queuePaused ? 'Resume queue' : 'Clear';
+  setupQueueDrag(list);
+}
+
+// Drag-and-drop reorder. Uses DOM order to compute the target index.
+function setupQueueDrag(list) {
+  let dragging = null;
+  list.ondragstart = e => {
+    const li = e.target.closest('li');
+    if (!li || !li.draggable) return;
+    dragging = li.dataset.id;
+    li.classList.add('dragging');
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData('text/plain', dragging);
+  };
+  list.ondragend = () => {
+    dragging = null;
+    for (const el of list.querySelectorAll('.drag-over')) el.classList.remove('drag-over');
+    for (const el of list.querySelectorAll('.dragging')) el.classList.remove('dragging');
+  };
+  list.ondragover = e => {
+    if (!dragging) return;
+    e.preventDefault();
+    const li = e.target.closest('li');
+    for (const el of list.querySelectorAll('.drag-over')) el.classList.remove('drag-over');
+    if (li && li.dataset.id !== dragging) li.classList.add('drag-over');
+  };
+  list.ondrop = e => {
+    if (!dragging) return;
+    e.preventDefault();
+    const target = e.target.closest('li');
+    if (!target) return;
+    const ids = [...list.children].map(el => el.dataset.id);
+    const targetIndex = ids.indexOf(target.dataset.id);
+    if (targetIndex >= 0) queue.moveTo(dragging, targetIndex);
+    dragging = null;
+    renderQueue();
+  };
 }
 
 // ---------- sending / queue draining
@@ -241,7 +302,7 @@ async function submit(text, queuedItem) {
   if (!queuePaused) await drainQueue();
 }
 async function drainQueue() {
-  if (busy || queuePaused) return;
+  if (busy || queuePaused || editingQueueId) return;
   const item = queue.next(activeId);
   if (!item) { renderQueue(); return; }
   queue.remove(item.id);

@@ -24,6 +24,14 @@
       this.items.splice(i, 1);
       return true;
     }
+    update(id, text) {
+      const item = this.items.find(x => x.id === id);
+      if (!item) return false;
+      const t = String(text).trim();
+      if (!t) return false; // empty edits are ignored, not deleted
+      item.text = t;
+      return true;
+    }
     pause(id) {
       const item = this.items.find(x => x.id === id);
       if (!item) return false;
@@ -35,6 +43,14 @@
       const j = i + delta;
       if (i < 0 || j < 0 || j >= this.items.length) return false;
       [this.items[i], this.items[j]] = [this.items[j], this.items[i]];
+      return true;
+    }
+    moveTo(id, index) {
+      const i = this.items.findIndex(x => x.id === id);
+      if (i < 0) return false;
+      const clamped = Math.max(0, Math.min(Number(index) || 0, this.items.length - 1));
+      const [item] = this.items.splice(i, 1);
+      this.items.splice(clamped, 0, item);
       return true;
     }
     clear() { this.items = []; }
