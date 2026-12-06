@@ -52,6 +52,15 @@ function renderBar() {
   $('btn-workspace').title = settings.workspace || 'Choose the folder Ergo may work in';
   $('auto').checked = !!settings.autoApprove;
   $('provider').value = settings.provider || 'bedrock';
+  renderPlaceholder();
+}
+function renderPlaceholder() {
+  const hint = '  (Enter to send, Shift+Enter for a new line)';
+  const p = settings.provider;
+  const name = p === 'claude' ? 'Claude'
+    : p === 'local' ? (settings.localChatModel ? `local model (${settings.localChatModel})` : 'local model')
+    : 'Ergo';
+  input.placeholder = `Message ${name}…${hint}`;
 }
 function renderUsage() {
   if (settings.provider === 'local') { $('usage').textContent = `${usage.input.toLocaleString()} in · ${usage.output.toLocaleString()} out · local (no cost)`; return; }
@@ -340,7 +349,7 @@ $('queue-clear').onclick = () => {
 input.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } });
 $('btn-new').onclick = newChat;
 $('btn-workspace').onclick = async () => { settings = await window.api.chooseWorkspace(); renderBar(); };
-$('provider').onchange = async e => { settings = await window.api.saveSettings({ provider: e.target.value }); renderUsage(); };
+$('provider').onchange = async e => { settings = await window.api.saveSettings({ provider: e.target.value }); renderPlaceholder(); renderUsage(); };
 $('auto').onchange = async e => { settings = await window.api.saveSettings({ autoApprove: e.target.checked }); };
 $('btn-undo').onclick = async () => {
   const r = await window.api.undo();
