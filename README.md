@@ -34,6 +34,7 @@ MCP: paste servers as JSON in Settings, e.g. {"mcpServers":{"fs":{"command":"npx
 
 ## Safety
 - Writes, edits, commands, background-task start/stop, diagnostics, commits, notes and MCP tools ask first (Allow / Always allow / Deny), unless Auto-approve is on.
+- The checklist panel is updated with todo_write during multi-step work; the model is instructed to send a final all-done checklist so the last item does not stay active.
 - Rules in Settings, one per line: `allow|deny|ask <tool or *> [pattern]`. deny beats ask beats allow, even with Auto-approve. Allow rules never match chained shell commands (; & | > < ` $( ). This applies to start_task as well.
 - File tools stay inside the workspace. Background tasks run in the workspace or a chosen subdirectory and are not sandboxed beyond that. Undo reverts the last file change made by file tools (not by shell commands or background tasks).
 - Delegated workers are one level deep and never receive MCP tools or delegation tools. Read workers are restricted to read-only tools. Write workers follow the same approval rules as the main chat: Auto-approve skips prompts for them too, while ask rules still prompt and deny rules still block. Delegated worker token usage counts toward the parent chat's spend cap.

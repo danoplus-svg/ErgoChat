@@ -127,6 +127,13 @@ const ev = (...a) => a;
   // ---- meta tools
   await run('todo_write', { todos: [{ content: 'a', status: 'done' }] });
   assert.ok(emitted.some(e => e[0] === 'todos'));
+  await run('todo_write', { todos: [{ content: 'b', status: 'completed' }, { content: 'c', status: 'in-progress' }, { content: 'd', status: 'todo' }] });
+  const lastTodos = emitted.filter(e => e[0] === 'todos').at(-1)[1];
+  assert.deepStrictEqual(lastTodos, [
+    { content: 'b', status: 'done' },
+    { content: 'c', status: 'in_progress' },
+    { content: 'd', status: 'pending' },
+  ]);
   assert.match(await run('ask_user', { question: 'color?', options: ['red', 'blue'] }), /blue/);
   await run('remember_note', { note: 'tests: npm test' });
   assert.match(fs.readFileSync(path.join(ws, 'ERGO.md'), 'utf8'), /- tests: npm test/);
@@ -250,6 +257,7 @@ const ev = (...a) => a;
   await m.agent.run('read it');
   assert.strictEqual(m.approvals.length, 0);
   assert.match(m.calls[0].system[0].text, /tests: npm test/);
+  assert.match(m.calls[0].system[0].text, /every item marked done/);
   assert.strictEqual(m.calls[1].messages[2].content[0].toolResult.content[0].text, 'two\n');
   assert.ok(m.events.some(e => e[0] === 'turn_stats' && e[1].outputTokens === 20));
   assert.deepStrictEqual(m.agent.totals, { input: 250, output: 30 });

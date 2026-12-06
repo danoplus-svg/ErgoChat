@@ -5,10 +5,19 @@ const { resolveInside } = require('./util');
 module.exports = [
   {
     name: 'todo_write',
-    description: 'Keep a visible checklist for multi-step work. Send the full list each time. status is pending, in_progress or done. Use it for any task with three or more steps.',
+    description: 'Keep a visible checklist for multi-step work. Send the full list each time. status is pending, in_progress or done. Use it for any task with three or more steps, and when finished call it once more with every item marked done.',
     schema: { type: 'object', properties: { todos: { type: 'array', items: { type: 'object', properties: { content: { type: 'string' }, status: { type: 'string', enum: ['pending', 'in_progress', 'done'] } }, required: ['content', 'status'] } } }, required: ['todos'] },
     approval: false, readOnly: false, primary: () => '',
-    run(i, ctx) { ctx.emit('todos', Array.isArray(i.todos) ? i.todos : []); return 'Checklist updated.'; },
+    run(i, ctx) {
+      const aliases = { complete: 'done', completed: 'done', finished: 'done', 'in-progress': 'in_progress', doing: 'in_progress', todo: 'pending' };
+      const todos = (Array.isArray(i.todos) ? i.todos : []).map(t => {
+        const raw = String(t && t.status || 'pending').toLowerCase();
+        const status = ['done', 'in_progress', 'pending'].includes(raw) ? raw : (aliases[raw] || 'pending');
+        return { content: String(t && t.content || ''), status };
+      });
+      ctx.emit('todos', todos);
+      return 'Checklist updated.';
+    },
   },
   {
     name: 'ask_user',
