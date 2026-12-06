@@ -41,3 +41,15 @@ MCP: paste servers as JSON in Settings, e.g. {"mcpServers":{"fs":{"command":"npx
 - ERGO.md in the workspace is added to the system prompt of every chat there.
 - Spend cap per chat in Settings stops a run when reached.
 - Content from files, web pages and tools is treated as untrusted data.
+
+## Download
+
+Installers for macOS (Intel and Apple silicon), Windows and Linux (AppImage, .deb) are attached to each
+[GitHub Release](https://github.com/danoplus-svg/ErgoChat/releases). Builds are currently unsigned:
+
+- **macOS:** right-click the app and choose Open the first time (or run `xattr -dr com.apple.quarantine "/Applications/Highpower ErgoChat.app"`).
+- **Windows:** SmartScreen may warn; choose More info, then Run anyway.
+
+## License
+
+Apache License 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
