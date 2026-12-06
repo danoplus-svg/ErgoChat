@@ -574,6 +574,20 @@ const ev = (...a) => a;
     if (before !== undefined) process.env.AWS_BEARER_TOKEN_BEDROCK = before;
   }
 
+  // ---- Claude model list for the settings dropdown
+  {
+    const http = require('http');
+    const { listClaudeModels } = require('../src/providers/anthropic');
+    let seen;
+    const srv = http.createServer((q, r) => { seen = q; r.setHeader('content-type', 'application/json'); r.end(JSON.stringify({ data: [{ id: 'claude-x-1', display_name: 'Claude X' }, { id: 'claude-y' }] })); });
+    await new Promise(res => srv.listen(0, res));
+    const got = await listClaudeModels('k', `http://127.0.0.1:${srv.address().port}`);
+    assert.deepStrictEqual(got, [{ id: 'claude-x-1', name: 'Claude X' }, { id: 'claude-y', name: 'claude-y' }]);
+    assert.strictEqual(seen.headers['x-api-key'], 'k'); assert.match(seen.url, /^\/v1\/models/);
+    await assert.rejects(() => listClaudeModels('', ''), /No Anthropic API key/);
+    srv.close();
+  }
+
   await tasks.stopAll();
   await mcp.closeAll();
   console.log('all tests passed');

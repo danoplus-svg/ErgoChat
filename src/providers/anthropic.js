@@ -208,4 +208,13 @@ class ClaudeClient {
   }
 }
 
-module.exports = { ClaudeClient, toAnthropicMessages, toAnthropicTools, thinkingCompatible, API_VERSION, DEFAULT_BASE };
+async function listClaudeModels(apiKey, baseUrl) {
+  if (!apiKey) throw new Error('No Anthropic API key is set.');
+  const base = String(baseUrl || DEFAULT_BASE).replace(/\/+$/, '');
+  const res = await fetch(`${base}/v1/models?limit=100`, { headers: { 'x-api-key': apiKey, 'anthropic-version': API_VERSION } });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const j = await res.json();
+  return (j.data || []).map(m => ({ id: m.id, name: m.display_name || m.id })).filter(m => m.id);
+}
+
+module.exports = { listClaudeModels, ClaudeClient, toAnthropicMessages, toAnthropicTools, thinkingCompatible, API_VERSION, DEFAULT_BASE };

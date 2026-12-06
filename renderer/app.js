@@ -365,8 +365,24 @@ function keyStates() {
   $('claudekeystate').textContent = settings.hasClaudeKey ? 'An Anthropic API key is saved (encrypted).' : (settings.keyStorageOk ? 'No Anthropic API key saved.' : 'Secure key storage is unavailable on this system.');
   $('mcpstate').textContent = settings.mcpSummary || 'No MCP servers connected.';
 }
+const CLAUDE_FALLBACK = ['claude-fable-5-2', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-sonnet-4-5'];
+function fillClaudeModels(models, current) {
+  const sel = $('claudemodel'); sel.innerHTML = '';
+  const list = models.map(m => (typeof m === 'string' ? { id: m, name: m } : m));
+  if (current && !list.some(m => m.id === current)) list.unshift({ id: current, name: current });
+  for (const m of list) { const o = document.createElement('option'); o.value = m.id; o.textContent = m.name === m.id ? m.id : `${m.name} (${m.id})`; sel.appendChild(o); }
+  sel.value = current || (list[0] && list[0].id) || '';
+}
+$('refreshclaude').onclick = async () => {
+  const st = $('claudemodelstate'); st.textContent = 'Looking…';
+  const r = await window.api.listClaudeModels($('claudekey').value);
+  if (r.error) { st.textContent = r.error; return; }
+  fillClaudeModels(r.models, $('claudemodel').value);
+  st.textContent = `Found ${r.models.length} model(s).`;
+};
 $('btn-settings').onclick = async () => {
   settings = await window.api.getSettings();
+  fillClaudeModels(CLAUDE_FALLBACK, settings.claudeModel); $('claudemodelstate').textContent = 'Using the built-in list. Click Refresh list to fetch yours (needs a saved key).';
   for (const el of form.elements) {
     if (!el.name || el.type === 'password') continue;
     if (el.type === 'checkbox') el.checked = !!settings[el.name];

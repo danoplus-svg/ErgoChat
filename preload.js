@@ -15,6 +15,7 @@ contextBridge.exposeInMainWorld('api', {
   respondAsk: (id, answer) => ipcRenderer.send('ask:response', { id, answer }),
   undo: () => ipcRenderer.invoke('checkpoint:undo'),
   listModels: url => ipcRenderer.invoke('models:list', url),
+  listClaudeModels: key => ipcRenderer.invoke('claude:models', key),
   mcpStatus: () => ipcRenderer.invoke('mcp:status'),
   onEvent: cb => ipcRenderer.on('chat:event', (_e, ev) => cb(ev)),
 });
