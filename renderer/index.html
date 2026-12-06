@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self' data:;">
+<title>Highpower ErgoChat</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <button id="btn-workspace" title="Choose the folder Ergo may work in">📁 <span id="ws-label">No workspace</span></button>
+  <select id="provider" title="Which model answers"><option value="bedrock">Ergo (Bedrock)</option><option value="claude">Claude (Anthropic)</option><option value="local">Local model</option></select>
+  <label class="toggle" title="Skip approval prompts (deny rules still apply)"><input type="checkbox" id="auto"> Auto-approve</label>
+  <span class="spacer"></span>
+  <span id="usage" title="Tokens and estimated cost for this chat">0 in · 0 out · $0.0000</span>
+  <button id="btn-undo" title="Undo the last file change Ergo made" disabled>↶ Undo (0)</button>
+  <button id="btn-settings">Settings</button>
+</header>
+<div id="body">
+  <aside id="side">
+    <button id="btn-new">＋ New chat</button>
+    <div id="chats"></div>
+  </aside>
+  <section id="chat">
+    <div id="meter" title="Output speed. Live is estimated while streaming; last and avg use exact token counts.">
+      <span class="m-label">⚡ Speed</span>
+      <span>live <b id="m-live">—</b></span>
+      <span>last <b id="m-last">—</b></span>
+      <span>avg <b id="m-avg">—</b></span>
+      <span>first token <b id="m-ttft">—</b></span>
+      <span class="unit">tokens/sec</span>
+    </div>
+    <main id="log"></main>
+    <div id="todos" hidden></div>
+    <footer>
+      <textarea id="input" rows="2" placeholder="Message Ergo…  (Enter to send, Shift+Enter for a new line)"></textarea>
+      <button id="btn-send">Send</button>
+    </footer>
+  </section>
+</div>
+
+<dialog id="dlg">
+  <form method="dialog" id="form">
+    <h3>Settings</h3>
+    <div class="scroll">
+      <h4>Model and sign-in</h4>
+      <label>Model ID <input name="modelId"></label>
+      <label>AWS region <input name="region"></label>
+      <label>AWS profile <input name="profile" placeholder="used when no API key is saved"></label>
+      <label>Bedrock API key <input name="apiKey" type="password" id="apikey" placeholder="leave blank to keep the saved key"></label>
+      <div class="row"><span id="keystate"></span><button type="button" id="clearkey">Remove saved key</button></div>
+      <h4>Claude (Anthropic)</h4>
+      <div class="hint">Use the header menu to switch to Claude. Get an API key from console.anthropic.com. Claude models support tools, streaming and optional extended thinking.</div>
+      <label>Anthropic API key <input name="claudeApiKey" type="password" id="claudekey" placeholder="leave blank to keep the saved key"></label>
+      <div class="row"><span id="claudekeystate"></span><button type="button" id="clearclaudekey">Remove saved key</button></div>
+      <label>Claude model <input name="claudeModel" placeholder="claude-sonnet-4-5"></label>
+      <label>Base URL <input name="claudeBaseUrl" placeholder="https://api.anthropic.com (optional proxy override)"></label>
+      <label class="toggle"><input type="checkbox" name="claudeThinking" id="claudethinking"> Extended thinking</label>
+      <label>Thinking budget tokens <input name="claudeThinkingBudget" type="number" min="1024" step="1024"></label>
+      <label>Claude price per M input tokens ($) <input name="claudePriceIn" type="number" step="0.01"></label>
+      <label>Claude price per M output tokens ($) <input name="claudePriceOut" type="number" step="0.01"></label>
+      <label>Max output tokens <input name="maxTokens" type="number" min="256"></label>
+      <h4>Local model (OpenAI-compatible server)</h4>
+      <div class="hint">Use the header menu to switch between Ergo and the local model. Works with LM Studio (http://localhost:1234/v1), Unsloth Studio, llama.cpp server, Ollama (http://localhost:11434/v1) and similar. Pick a model that supports tool calling.</div>
+      <label>Server URL <input name="localChatUrl" placeholder="http://localhost:1234/v1"></label>
+      <label>Model <input name="localChatModel" list="localmodels" placeholder="click Detect models, or type the name"></label>
+      <datalist id="localmodels"></datalist>
+      <div class="row"><span id="detectstate" class="hint"></span><button type="button" id="detect">Detect models</button></div>
+      <label>API key (optional) <input name="localChatKey" type="password" id="localkey" placeholder="most local servers need none"></label>
+      <div class="row"><span id="localkeystate"></span><button type="button" id="clearlocalkey">Remove saved key</button></div>
+      <h4>Cost</h4>
+      <label>Price per M input tokens ($) <input name="priceIn" type="number" step="0.01"></label>
+      <label>Price per M output tokens ($) <input name="priceOut" type="number" step="0.01"></label>
+      <label>Spend cap per chat ($, 0 = none) <input name="spendCap" type="number" step="0.1" min="0"></label>
+      <h4>Extra tools</h4>
+      <label>Brave Search API key (turns on web_search) <input name="braveKey" type="password" id="bravekey" placeholder="leave blank to keep the saved key"></label>
+      <div class="row"><span id="bravestate"></span><button type="button" id="clearbrave">Remove saved key</button></div>
+      <label>Local model URL (turns on ask_local_model) <input name="localModelUrl" placeholder="http://localhost:1234/v1"></label>
+      <label>Local model name <input name="localModelName" placeholder="optional"></label>
+      <label>MCP servers (JSON) <textarea name="mcpServers" rows="5" spellcheck="false" placeholder='{"mcpServers":{"name":{"command":"npx","args":["-y","some-mcp-server"]}}}'></textarea></label>
+      <div id="mcpstate" class="hint"></div>
+      <h4>Permissions</h4>
+      <label>Allow / deny / ask rules <textarea name="rules" rows="7" spellcheck="false"></textarea></label>
+      <label>Extra system instructions <textarea name="extraSystem" rows="3"></textarea></label>
+    </div>
+    <div class="row end"><button value="cancel" type="button" id="cancel">Cancel</button><button value="ok" id="ok">Save</button></div>
+  </form>
+</dialog>
+<script src="app.js"></script>
+</body>
+</html>

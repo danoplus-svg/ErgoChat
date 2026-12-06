@@ -1,0 +1,20 @@
+const { contextBridge, ipcRenderer } = require('electron');
+
+contextBridge.exposeInMainWorld('api', {
+  send: t => ipcRenderer.invoke('chat:send', t),
+  cancel: () => ipcRenderer.invoke('chat:cancel'),
+  getSettings: () => ipcRenderer.invoke('settings:get'),
+  saveSettings: s => ipcRenderer.invoke('settings:save', s),
+  chooseWorkspace: () => ipcRenderer.invoke('workspace:choose'),
+  listChats: () => ipcRenderer.invoke('chats:list'),
+  newChat: () => ipcRenderer.invoke('chats:new'),
+  openChat: id => ipcRenderer.invoke('chats:open', id),
+  deleteChat: id => ipcRenderer.invoke('chats:delete', id),
+  renameChat: (id, t) => ipcRenderer.invoke('chats:rename', id, t),
+  respondApproval: (id, decision) => ipcRenderer.send('approval:response', { id, decision }),
+  respondAsk: (id, answer) => ipcRenderer.send('ask:response', { id, answer }),
+  undo: () => ipcRenderer.invoke('checkpoint:undo'),
+  listModels: url => ipcRenderer.invoke('models:list', url),
+  mcpStatus: () => ipcRenderer.invoke('mcp:status'),
+  onEvent: cb => ipcRenderer.on('chat:event', (_e, ev) => cb(ev)),
+});

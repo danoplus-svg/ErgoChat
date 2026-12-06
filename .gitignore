@@ -1,0 +1,26 @@
+# Dependencies
+node_modules/
+
+# Build output
+/dist/
+/out/
+*.dmg
+*.blockmap
+*.AppImage
+*.deb
+
+# Local scratch (old archived tools; not part of the project)
+/_to_delete/
+
+# OS / editor
+.DS_Store
+*.log
+.vscode/
+.idea/
+
+# Local secrets/state (defensive; not expected in this folder)
+.env
+.env.*
+*.pem
+*.key
+settings.json
