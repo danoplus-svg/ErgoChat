@@ -10,6 +10,7 @@ const { TaskManager } = require('./src/tasks');
 const { ruleFor } = require('./src/permissions');
 const { listModels } = require('./src/providers/openai');
 const { listClaudeModels } = require('./src/providers/anthropic');
+const { normalizeAttachments, attachmentTitle } = require('./src/attachments');
 
 let win, settings, agent, store;
 let abort = null;
@@ -162,14 +163,19 @@ ipcMain.handle('chats:delete', (_e, id) => {
 ipcMain.handle('chats:rename', (_e, id, title) => { store.rename(id, title); if (chat && chat.id === id) chat.title = String(title).slice(0, 80); return store.index(); });
 
 // ---- running
-ipcMain.handle('chat:send', async (_e, text) => {
+ipcMain.handle('chat:send', async (_e, text, attachments) => {
   if (abort) return { ok: false, error: 'A request is already running.' };
   text = String(text || '');
-  if (chat.title === 'New chat' && !chat.log.length) chat.title = text.replace(/\s+/g, ' ').slice(0, 48) || 'New chat';
-  pushLog(chat.log, 'user', text);
+  // Attachments are validated here as well as in the window: type, size and count limits.
+  let att;
+  try { att = normalizeAttachments(attachments); } catch { att = { error: 'The attachments could not be read.' }; }
+  if (att.error) return { ok: false, rejected: true, error: att.error };
+  if (chat.title === 'New chat' && !chat.log.length) chat.title = (text.replace(/\s+/g, ' ') || attachmentTitle(att.meta)).slice(0, 48) || 'New chat';
+  // The saved transcript keeps names, sizes and small thumbnails, never the file data.
+  pushLog(chat.log, 'user', att.meta.length ? { text, attachments: att.meta } : text);
   abort = new AbortController();
   try {
-    await agent.run(text, abort.signal);
+    await agent.run(text, abort.signal, att.blocks);
     return { ok: true };
   } catch (e) {
     const cancelled = e && (e.name === 'AbortError' || /abort/i.test(e.message || ''));
