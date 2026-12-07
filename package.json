@@ -1,7 +1,7 @@
 {
   "name": "highpower-ergochat",
   "version": "1.0.0",
-  "description": "Highpower ErgoChat — desktop chat and agent harness for Amazon Ergo on Bedrock",
+  "description": "Highpower ErgoChat \u2014 desktop chat and agent harness for Amazon Ergo on Bedrock",
   "main": "main.js",
   "scripts": {
     "start": "electron .",
@@ -79,7 +79,13 @@
       "category": "Development",
       "maintainer": "Highpower Security Products LLC <dan@highpowersecurity.com>"
     },
-    "artifactName": "${productName}-${version}-${os}-${arch}.${ext}"
+    "artifactName": "${productName}-${version}-${os}-${arch}.${ext}",
+    "publish": {
+      "provider": "github",
+      "owner": "danoplus-svg",
+      "repo": "ErgoChat",
+      "releaseType": "release"
+    }
   },
   "homepage": "https://github.com/danoplus-svg/ErgoChat",
   "repository": {
