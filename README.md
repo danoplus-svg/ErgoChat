@@ -45,10 +45,11 @@ MCP: paste servers as JSON in Settings, e.g. {"mcpServers":{"fs":{"command":"npx
 ## Download
 
 Installers for macOS (Intel and Apple silicon), Windows and Linux (AppImage, .deb) are attached to each
-[GitHub Release](https://github.com/highpower-security/ErgoChat/releases). Builds are currently unsigned:
+[GitHub Release](https://github.com/highpower-security/ErgoChat/releases).
 
-- **macOS:** right-click the app and choose Open the first time (or run `xattr -dr com.apple.quarantine "/Applications/Highpower ErgoChat.app"`).
-- **Windows:** SmartScreen may warn; choose More info, then Run anyway.
+- **macOS:** signed and notarized by Apple. Open the .dmg and drag the app to Applications.
+- **Windows:** the installer is not code-signed yet, so SmartScreen may warn; choose More info, then Run anyway.
+- **Linux:** make the AppImage executable (`chmod +x`) and run it, or install the .deb with your package manager.
 
 ## License
 
