@@ -1,7 +1,7 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('api', {
-  send: t => ipcRenderer.invoke('chat:send', t),
+  send: (t, attachments) => ipcRenderer.invoke('chat:send', t, attachments),
   cancel: () => ipcRenderer.invoke('chat:cancel'),
   getSettings: () => ipcRenderer.invoke('settings:get'),
   saveSettings: s => ipcRenderer.invoke('settings:save', s),
