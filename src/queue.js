@@ -5,13 +5,15 @@
 }(typeof self !== 'undefined' ? self : this, function () {
   class MessageQueue {
     constructor() { this.items = []; }
-    enqueue(text, chatId) {
+    // attachments (optional): files that travel with the message.
+    enqueue(text, chatId, attachments) {
       const item = {
         id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
         text: String(text),
         chatId: chatId || null,
         paused: false,
       };
+      if (attachments && attachments.length) item.attachments = attachments.slice();
       this.items.push(item);
       return item;
     }

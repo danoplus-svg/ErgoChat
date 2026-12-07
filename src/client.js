@@ -1,4 +1,5 @@
-const { BedrockRuntimeClient, ConverseStreamCommand } = require('@aws-sdk/client-bedrock-runtime');
+const { ConverseStreamCommand } = require('@aws-sdk/client-bedrock-runtime');
+const { BedrockClient } = require('./providers/bedrock');
 const { OpenAICompatClient } = require('./providers/openai');
 const { ClaudeClient } = require('./providers/anthropic');
 
@@ -25,7 +26,8 @@ function makeClient(settings, apiKey, localKey, claudeKey) {
       cfg.credentials = fromIni({ profile: settings.profile });
     }
   }
-  return new BedrockRuntimeClient(cfg);
+  // BedrockClient wraps BedrockRuntimeClient and converts attachments at the request boundary.
+  return new BedrockClient(cfg);
 }
 
 module.exports = { makeClient, ConverseStreamCommand, ClaudeClient };
