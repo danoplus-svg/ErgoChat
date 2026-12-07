@@ -101,6 +101,7 @@ class ClaudeClient {
     const body = {
       model: input.modelId || 'claude-sonnet-4-5',
       max_tokens: maxTokens,
+      stream: true,
       messages,
     };
     if (system) body.system = system;

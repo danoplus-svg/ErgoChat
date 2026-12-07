@@ -464,6 +464,8 @@ const ev = (...a) => a;
     const server = http.createServer((req, res) => {
       let b = ''; req.on('data', d => (b += d)); req.on('end', () => {
         const body = JSON.parse(b || '{}'); requests.push({ url: req.url, headers: req.headers, body });
+        // like the real API: without stream:true the reply is plain JSON, not SSE
+        if (body.stream !== true) { res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ type: 'message', content: [{ type: 'text', text: 'not streamed' }] })); return; }
         if (requests.length === 1) {
           sse(res, [
             { type: 'message_start', message: { usage: { input_tokens: 120, output_tokens: 1 } } },
