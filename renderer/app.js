@@ -21,6 +21,8 @@ function scroll() { log.scrollTop = log.scrollHeight; }
 function add(cls, html) { const d = document.createElement('div'); d.className = cls; d.innerHTML = html; log.appendChild(d); scroll(); return d; }
 function setBusy(b) {
   busy = b;
+  if (b) runStart = Date.now(); else runningTools.clear();
+  renderStatus();
   sendBtn.textContent = b ? 'Queue' : 'Send';
   sendBtn.title = b ? 'Queue this message to send when the current run finishes' : 'Send message';
   stopBtn.hidden = !b;
@@ -123,6 +125,20 @@ async function openChat(id) {
 }
 
 // ---------- events
+const runningTools = new Set();
+let runStart = 0;
+function fmtSecs(ms) { const s = ms / 1000; return s < 60 ? s.toFixed(s < 10 ? 1 : 0) + 's' : Math.floor(s / 60) + 'm ' + String(Math.floor(s % 60)).padStart(2, '0') + 's'; }
+function renderStatus() {
+  const box = $('status');
+  if (!busy) { box.hidden = true; return; }
+  box.hidden = false;
+  const now = Date.now();
+  let label = 'Working…';
+  for (const el of runningTools) label = `Running ${el._name}…`;
+  box.textContent = `${label} ${fmtSecs(now - runStart)}`;
+  for (const el of runningTools) el.querySelector('.head').textContent = `🔧 ${el._name} · running ${fmtSecs(now - el._t0)}`;
+}
+setInterval(renderStatus, 250);
 function handle(type, data, replay) {
   if (type === 'user') { add('msg user', esc(data)); }
   else if (type === 'text') {
@@ -146,8 +162,10 @@ function handle(type, data, replay) {
     el.querySelector('.head').textContent = '🔧 ' + data.name;
     el.querySelector('pre').textContent = JSON.stringify(data.input, null, 2).slice(0, 3000);
     toolEls[data.id] = el;
+    if (!replay) { el._t0 = Date.now(); el._name = data.name; runningTools.add(el); }
   } else if (type === 'tool_result') {
     const el = toolEls[data.id];
+    if (el && el._t0) { el.querySelector('.head').textContent = `${data.status === 'error' ? '✗' : '✓'} ${el._name} · ${fmtSecs(Date.now() - el._t0)}`; runningTools.delete(el); el._t0 = 0; }
     if (el) {
       const o = el.querySelector('.out'); o.innerHTML = '<pre></pre>';
       o.firstChild.textContent = (data.status === 'error' ? '✗ ' : '✓ ') + data.text;
