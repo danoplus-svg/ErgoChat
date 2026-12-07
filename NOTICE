@@ -8,3 +8,17 @@ trademarks of their respective owners. This project is independent and is not
 affiliated with, endorsed by, or sponsored by them.
 
 Third-party packages bundled with the application keep their own licenses.
+Notable components:
+
+- libheif-js (https://github.com/catdad-experiments/libheif-js), an Emscripten
+  build of libheif, used to convert HEIC/HEIF images to JPEG.
+  Licensed under the GNU Lesser General Public License, version 3.0
+  (https://www.gnu.org/licenses/lgpl-3.0.html). The library is included
+  unmodified as a separate module (node_modules/libheif-js, inside the app's
+  app.asar archive in installed builds). You can obtain its source code from
+  the project page above, and you may replace it with your own build of the
+  library under the terms of the LGPL.
+- jpeg-js (https://github.com/eugeneware/jpeg-js), BSD 3-Clause License,
+  Copyright (c) 2014, Eugene Ware.
+- unpdf (https://github.com/unjs/unpdf), MIT License, used to extract text
+  from PDF files.
