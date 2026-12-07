@@ -1,6 +1,6 @@
 {
   "name": "highpower-ergochat",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "description": "Highpower ErgoChat — desktop chat and agent harness for Amazon Ergo on Bedrock",
   "main": "main.js",
   "scripts": {
