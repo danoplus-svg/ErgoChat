@@ -2,6 +2,15 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 
+// Attachment bytes are kept as base64 strings. If raw bytes ever reach a chat
+// (a Buffer or typed array), write them as base64 too instead of as huge
+// number arrays.
+function jsonSafe(key, value) {
+  const raw = this[key];
+  if (raw instanceof Uint8Array) return Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength).toString('base64');
+  return value;
+}
+
 // Chat history on disk: <dir>/chats/<id>.json plus index.json (id, title, updated).
 class ChatStore {
   constructor(dir) { this.dir = path.join(dir, 'chats'); fs.mkdirSync(this.dir, { recursive: true }); }
@@ -17,7 +26,7 @@ class ChatStore {
 
   save(chat) {
     chat.updated = Date.now();
-    fs.writeFileSync(this._f(chat.id), JSON.stringify(chat), { mode: 0o600 });
+    fs.writeFileSync(this._f(chat.id), JSON.stringify(chat, jsonSafe), { mode: 0o600 });
     const list = this.index().filter(c => c.id !== chat.id);
     list.push({ id: chat.id, title: chat.title, updated: chat.updated });
     this._writeIndex(list);

@@ -1,8 +1,9 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('api', {
-  send: t => ipcRenderer.invoke('chat:send', t),
+  send: (t, attachments) => ipcRenderer.invoke('chat:send', t, attachments),
   cancel: () => ipcRenderer.invoke('chat:cancel'),
+  convertHeic: bytes => ipcRenderer.invoke('image:convert-heic', bytes),
   getSettings: () => ipcRenderer.invoke('settings:get'),
   saveSettings: s => ipcRenderer.invoke('settings:save', s),
   chooseWorkspace: () => ipcRenderer.invoke('workspace:choose'),

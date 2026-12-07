@@ -590,6 +590,473 @@ const ev = (...a) => a;
     srv.close();
   }
 
+  // ---- attachments: helpers, limits, provider conversion, PDF text, persistence, no base64 in logs
+  {
+    const http = require('http');
+    const A = require('../src/attachments');
+    const { extractPdfText } = require('../src/pdf');
+    const { toAnthropicMessages, ClaudeClient } = require('../src/providers/anthropic');
+    const { toOpenAIMessages, documentTexts, OpenAICompatClient } = require('../src/providers/openai');
+    const { BedrockClient, toConverseMessages, friendlyError } = require('../src/providers/bedrock');
+    const { ConverseStreamCommand } = require('@aws-sdk/client-bedrock-runtime');
+    const { MessageQueue } = require('../src/queue');
+    const L = A.LIMITS;
+
+    // A tiny hand-built PDF: one page per string ('' = a page with no text, like a scan).
+    // padBytes adds an unused stream so the file can be made large.
+    function makePdf(pages, padBytes = 0) {
+      const objs = [];
+      const add = o => { objs.push(o); return objs.length; };
+      const font = add('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>');
+      if (padBytes) add(`<< /Length ${padBytes} >>\nstream\n${'x'.repeat(padBytes)}\nendstream`);
+      const pagesId = objs.length + 1 + pages.length * 2;
+      const kids = [];
+      for (const t of pages) {
+        const stream = t ? `BT /F1 18 Tf 40 100 Td (${t.replace(/([()\\])/g, '\\$1')}) Tj ET` : '0 0 m 10 10 l S';
+        const c = add(`<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`);
+        kids.push(add(`<< /Type /Page /Parent ${pagesId} 0 R /MediaBox [0 0 300 200] /Contents ${c} 0 R /Resources << /Font << /F1 ${font} 0 R >> >> >>`));
+      }
+      add(`<< /Type /Pages /Kids [${kids.map(k => k + ' 0 R').join(' ')}] /Count ${kids.length} >>`);
+      const cat = add(`<< /Type /Catalog /Pages ${pagesId} 0 R >>`);
+      let out = '%PDF-1.4\n'; const offs = [];
+      objs.forEach((o, i) => { offs.push(out.length); out += `${i + 1} 0 obj\n${o}\nendobj\n`; });
+      const xref = out.length;
+      out += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n` + offs.map(o => String(o).padStart(10, '0') + ' 00000 n \n').join('');
+      out += `trailer\n<< /Size ${objs.length + 1} /Root ${cat} 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+      return Buffer.from(out, 'latin1');
+    }
+    const PNG_HEAD = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const fakeImage = (head, n) => Buffer.concat([head, require('crypto').randomBytes(n)]).toString('base64');
+    const pngB64 = fakeImage(PNG_HEAD, 600);
+    const jpgB64 = fakeImage(Buffer.from([0xff, 0xd8, 0xff, 0xe0]), 300);
+    const pdfBuf = makePdf(['Hello PDF world', 'Second page (x)']);
+    const pdfB64 = pdfBuf.toString('base64');
+    const scanB64 = makePdf(['']).toString('base64');
+
+    // classification by extension, MIME type and content
+    assert.deepStrictEqual(['a.PNG', 'b.jpg', 'c.webp', 'd.gif'].map(n => A.classify(n, '')), ['image', 'image', 'image', 'image']);
+    assert.deepStrictEqual(['x.pdf', 'a.md', 'a.rs', 'Makefile', '.gitignore', 'q.sql'].map(n => A.classify(n, '')), ['pdf', 'text', 'text', 'text', 'text', 'text']);
+    assert.strictEqual(A.classify('noext', 'text/plain'), 'text');
+    assert.strictEqual(A.classify('scan', 'application/pdf'), 'pdf');
+    assert.strictEqual(A.classify('a.docx', ''), 'unsupported');
+    assert.strictEqual(A.classify('a.bmp', 'image/bmp'), 'unsupported');
+    assert.strictEqual(A.classify('data.zzz', ''), 'unknown');
+    assert.strictEqual(A.sniffImageFormat(PNG_HEAD), 'png');
+    assert.strictEqual(A.sniffImageFormat(Buffer.from('GIF89a..')), 'gif');
+    assert.strictEqual(A.sniffImageFormat(Buffer.from('RIFF0000WEBPVP8 ')), 'webp');
+    assert.strictEqual(A.sniffImageFormat(Buffer.from('hello world!')), null);
+    assert.strictEqual(A.isPdf(pdfBuf), true);
+    assert.strictEqual(A.isPdf(Buffer.from('not a pdf')), false);
+
+    // NUL bytes mean binary; unknown types must be valid UTF-8
+    assert.strictEqual(A.hasNul(Buffer.from([65, 0, 66])), true);
+    assert.strictEqual(A.hasNul(Buffer.from('plain text')), false);
+    assert.strictEqual(A.looksLikeText(Buffer.from('héllo ✓')), true);
+    assert.strictEqual(A.looksLikeText(Buffer.from([0xff, 0xfe, 0x80])), false);
+    assert.strictEqual(A.looksLikeText(Buffer.from('aé').subarray(0, 2)), true);   // cut inside a character: still text
+
+    // text inlining: fenced block labeled with the file name
+    const block = A.textFileBlock('notes.md', '# Title\nbody');
+    assert.strictEqual(block, 'Attached file: notes.md\n```md\n# Title\nbody\n```');
+    assert.match(A.textFileBlock('a.txt', 'has ``` inside'), /^Attached file: a\.txt\n````\nhas ``` inside\n````$/);   // longer fence
+    assert.strictEqual(A.safeName('../../etc/pass`wd\n.txt'), "pass'wd .txt");
+    // truncation at 100 KB, never inside a character, with a clear marker
+    const bigBytes = Buffer.from('é'.repeat(80000));   // 160 KB of two-byte characters
+    const dec = A.decodeText(bigBytes.subarray(0, L.textBytes), bigBytes.length);
+    assert.strictEqual(dec.truncated, true);
+    assert.ok(Buffer.byteLength(dec.text) <= L.textBytes);
+    assert.ok(!dec.text.includes('�'));
+    assert.deepStrictEqual(A.decodeText(Buffer.from('﻿short'), 8), { text: 'short', truncated: false });
+    const cut = A.truncateUtf8('é'.repeat(80000), L.textBytes);
+    assert.strictEqual(cut.truncated, true); assert.strictEqual(Buffer.byteLength(cut.text), L.textBytes);
+    assert.deepStrictEqual(A.truncateUtf8('small', L.textBytes), { text: 'small', truncated: false });
+
+    // Bedrock document names: letters, digits, single spaces, hyphens, parentheses, square brackets
+    assert.strictEqual(A.sanitizeDocName('Q3  report_v2.final (draft) [1].pdf'), 'Q3 report v2 final (draft) [1] pdf');
+    assert.strictEqual(A.sanitizeDocName('日本語'), 'document');
+    assert.strictEqual(A.sanitizeDocName('../a/b\\weird   name!!.pdf'), 'weird name pdf');
+    assert.match(A.sanitizeDocName('x'.repeat(500) + ' __ $$ a'), /^[A-Za-z0-9\-()[\]]+( [A-Za-z0-9\-()[\]]+)*$/);
+
+    // main-process validation: builds blocks, enforces every limit
+    const ok = A.normalizeAttachments([
+      { kind: 'text', name: 'big.log', text: 'é'.repeat(80000), size: 160000 },
+      { kind: 'image', name: 'shot.png', data: pngB64, thumb: 'data:image/png;base64,AAAA' },
+      { kind: 'pdf', name: 'Q3 report_v2.pdf', data: pdfB64 },
+      { kind: 'text', name: 'a.py', text: 'print(1)\n' },
+    ]);
+    assert.ok(!ok.error, ok.error);
+    assert.deepStrictEqual(ok.blocks.map(b => Object.keys(b)[0]), ['image', 'document', 'text', 'text']);
+    assert.deepStrictEqual(ok.blocks[0], { image: { format: 'png', source: { bytes: pngB64 } } });
+    assert.deepStrictEqual(ok.blocks[1], { document: { format: 'pdf', name: 'Q3 report v2', source: { bytes: pdfB64 } } });
+    assert.match(ok.blocks[2].text, /^Attached file: big\.log\n```\n/);
+    assert.match(ok.blocks[2].text, /\n\[truncated\] Only the first 100 KB of 156 KB of big\.log is included\.$/);
+    assert.ok(Buffer.byteLength(ok.blocks[2].text) < L.textBytes + 200);
+    assert.strictEqual(ok.blocks[3].text, 'Attached file: a.py\n```py\nprint(1)\n```');
+    assert.deepStrictEqual(ok.meta.map(m => [m.kind, m.name, !!m.truncated, !!m.thumb]), [['text', 'big.log', true, false], ['image', 'shot.png', false, true], ['pdf', 'Q3 report_v2.pdf', false, false], ['text', 'a.py', false, false]]);
+    assert.strictEqual(ok.meta[1].size, 608);
+    assert.deepStrictEqual(A.normalizeAttachments(undefined), { blocks: [], meta: [] });
+    const bad = list => A.normalizeAttachments(list).error;
+    assert.match(bad([{ kind: 'text', name: 'bin.txt', text: 'a\u0000b' }]), /binary file \(it contains NUL bytes\)/);
+    assert.match(bad([{ kind: 'text', name: 'e.txt', text: '' }]), /"e\.txt" is empty/);
+    assert.match(bad(Array.from({ length: 11 }, (_, i) => ({ kind: 'text', name: i + '.txt', text: 'x' }))), /Too many attachments \(11\)\. The limit is 10/);
+    assert.match(bad([{ kind: 'image', name: 'x.png', data: Buffer.from('plain text, not an image').toString('base64') }]), /not a PNG, JPEG, GIF or WebP image/);
+    assert.match(bad([{ kind: 'image', name: 'x.png', data: 'not base64!' }]), /could not be read/);
+    assert.match(bad([{ kind: 'image', name: 'huge.png', data: Buffer.concat([PNG_HEAD, Buffer.alloc(L.imageBytes)]).toString('base64') }]), /"huge\.png" is 5\.0 MB\. Images can be up to 5\.0 MB each/);
+    assert.match(bad([{ kind: 'pdf', name: 'fake.pdf', data: Buffer.from('hello').toString('base64') }]), /does not look like a valid PDF/);
+    assert.match(bad([{ kind: 'pdf', name: 'big.pdf', data: Buffer.concat([Buffer.from('%PDF-1.4\n'), Buffer.alloc(L.pdfBytes)]).toString('base64') }]), /PDFs can be up to 20 MB each/);
+    assert.match(bad([{ kind: 'exe', name: 'a.exe', data: 'AAAA' }]), /not a supported attachment type/);
+    assert.match(bad('nope'), /could not be read/);
+    const fourMb = Buffer.concat([PNG_HEAD, Buffer.alloc(4.5 * 1024 * 1024)]).toString('base64');
+    assert.match(bad(Array.from({ length: 5 }, (_, i) => ({ kind: 'image', name: i + '.png', data: fourMb }))), /add up to 23 MB\. The limit is 20 MB per message/);
+    // a thumbnail that is not a small image data URL is dropped, not stored
+    assert.ok(!A.normalizeAttachments([{ kind: 'image', name: 'x.png', data: pngB64, thumb: 'javascript:alert(1)' }]).meta[0].thumb);
+    assert.ok(!A.normalizeAttachments([{ kind: 'image', name: 'x.png', data: pngB64, thumb: 'data:image/png;base64,' + 'A'.repeat(L.thumbChars) }]).meta[0].thumb);
+
+    // user message content: attachments first, then the typed text; attachments alone are allowed
+    assert.deepStrictEqual(A.buildUserContent('hi', []), [{ text: 'hi' }]);
+    assert.deepStrictEqual(A.buildUserContent('', ok.blocks.slice(0, 1)), [ok.blocks[0]]);
+    const userMsg = { role: 'user', content: A.buildUserContent('What is this?', ok.blocks) };
+    const history = [userMsg, { role: 'assistant', content: [{ text: 'A picture.' }] }];
+
+    // PDF text extraction (main process), including a scanned PDF with no text layer
+    const pt = await extractPdfText(pdfB64);
+    assert.deepStrictEqual(pt, { text: 'Hello PDF world\nSecond page (x)', pages: 2, hasText: true });
+    assert.strictEqual((await extractPdfText(pdfBuf)).text, pt.text);
+    const scan = await extractPdfText(scanB64);
+    assert.strictEqual(scan.hasText, false); assert.strictEqual(scan.pages, 1);
+    assert.match((await extractPdfText(Buffer.from('%PDF-1.4 garbage'))).error, /damaged or not a valid PDF/);
+    assert.strictEqual(A.pdfTextBlock('r.pdf', pt), 'Text extracted from PDF (2 pages): r.pdf\n```\nHello PDF world\nSecond page (x)\n```');
+    assert.match(A.pdfTextBlock('s.pdf', scan), /"s\.pdf" has no text layer \(it looks like a scanned document\)/);
+    const longPdf = A.pdfTextBlock('l.pdf', { text: 'word '.repeat(40000), pages: 9, hasText: true });
+    assert.match(longPdf, /\[truncated\] Only the first 100 KB of 195 KB/);
+
+    // Claude (Anthropic Messages API): base64 image and document blocks before the text
+    const conv = toAnthropicMessages([], history).messages;
+    assert.deepStrictEqual(conv[0].content[0], { type: 'image', source: { type: 'base64', media_type: 'image/png', data: pngB64 } });
+    assert.deepStrictEqual(conv[0].content[1], { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: pdfB64 } });
+    assert.strictEqual(conv[0].content[2].type, 'text');
+    assert.match(conv[0].content[2].text, /^Attached file: big\.log[\s\S]*Attached file: a\.py[\s\S]*\nWhat is this\?$/);
+    assert.strictEqual(conv[0].content.length, 3);
+    assert.deepStrictEqual(toAnthropicMessages([], [{ role: 'user', content: [{ image: { format: 'jpeg', source: { bytes: jpgB64 } } }] }]).messages,
+      [{ role: 'user', content: [{ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: jpgB64 } }] }]);
+
+    // One mock HTTP server for the Claude and local-model request bodies.
+    const bodies = [];
+    let failWith = null;
+    const server = http.createServer((req, res) => {
+      let b = ''; req.on('data', d => (b += d)); req.on('end', () => {
+        bodies.push({ url: req.url, body: JSON.parse(b) });
+        if (failWith) { res.writeHead(failWith.status, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify(failWith.body)); }
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        if (req.url === '/v1/messages') {
+          for (const e of [
+            { type: 'message_start', message: { usage: { input_tokens: 5, output_tokens: 1 } } },
+            { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'ok' } },
+            { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 2 } },
+          ]) res.write('data: ' + JSON.stringify(e) + '\n\n');
+          res.end();
+        } else {
+          res.write('data: ' + JSON.stringify({ choices: [{ delta: { content: 'ok' }, finish_reason: 'stop' }] }) + '\n\n');
+          res.end('data: [DONE]\n\n');
+        }
+      });
+    });
+    await new Promise(r => server.listen(0, '127.0.0.1', r));
+    const origin = `http://127.0.0.1:${server.address().port}`;
+    const drain = async res => { for await (const _ of res.stream) { /* consume */ } };
+    const cmdFor = messages => new Cmd({ modelId: 'm', messages, system: [{ text: 'sys' }], toolConfig: { tools: [] } });
+
+    await drain(await new ClaudeClient({ apiKey: 'k', baseUrl: origin }).send(cmdFor(history)));
+    const cbody = bodies.at(-1).body;
+    assert.deepStrictEqual(cbody.messages[0].content.map(b => b.type), ['image', 'document', 'text']);
+    assert.strictEqual(cbody.messages[0].content[0].source.data, pngB64);
+    assert.strictEqual(cbody.messages[0].content[1].source.media_type, 'application/pdf');
+
+    // Local OpenAI-compatible models: image_url parts; PDFs arrive as extracted text
+    assert.strictEqual(toOpenAIMessages([], [{ role: 'user', content: [{ text: 'plain' }] }])[0].content, 'plain');   // unchanged without images
+    const docTexts = await documentTexts(history);
+    const om = toOpenAIMessages([{ text: 'sys' }], history, { docTexts });
+    assert.strictEqual(om[1].role, 'user');
+    assert.ok(Array.isArray(om[1].content));
+    assert.deepStrictEqual(om[1].content.map(p => p.type), ['text', 'image_url']);
+    assert.deepStrictEqual(om[1].content[1], { type: 'image_url', image_url: { url: 'data:image/png;base64,' + pngB64 } });
+    assert.match(om[1].content[0].text, /Text extracted from PDF \(2 pages\): Q3 report v2\n```\nHello PDF world/);
+    assert.match(om[1].content[0].text, /What is this\?$/);
+    assert.ok(!JSON.stringify(om).includes(pdfB64.slice(0, 60)), 'the PDF file itself is never sent to a local model');
+    assert.deepStrictEqual(toOpenAIMessages([], [{ role: 'user', content: [{ image: { format: 'webp', source: { bytes: 'QUJD' } } }] }])[0].content,
+      [{ type: 'image_url', image_url: { url: 'data:image/webp;base64,QUJD' } }]);
+    const pdfOnly = [{ role: 'user', content: [{ document: { format: 'pdf', name: 'scan', source: { bytes: scanB64 } } }, { text: 'read it' }] }];
+    const scanMsg = toOpenAIMessages([], pdfOnly, { docTexts: await documentTexts(pdfOnly) })[0];
+    assert.strictEqual(typeof scanMsg.content, 'string');   // no images: content stays a string
+    assert.match(scanMsg.content, /"scan" has no text layer[\s\S]*read it$/);
+
+    const local = new OpenAICompatClient({ baseUrl: origin + '/v1' });
+    await drain(await local.send(cmdFor(history)));
+    const lbody = bodies.at(-1).body;
+    assert.strictEqual(lbody.messages[1].content[1].image_url.url, 'data:image/png;base64,' + pngB64);
+    assert.match(lbody.messages[1].content[0].text, /Hello PDF world/);
+    // an image-related server error becomes a clear hint, without any file data in it
+    failWith = { status: 400, body: { error: { message: 'This model does not support image input.' } } };
+    const lerr = await local.send(cmdFor(history)).catch(e => e);
+    assert.match(lerr.message, /^This local model may not support images\. Use a vision-capable model\./);
+    assert.ok(!lerr.message.includes(pngB64.slice(40, 100)));
+    // the same server error without images in the chat keeps the normal message
+    const lerr2 = await local.send(cmdFor([{ role: 'user', content: [{ text: 'hi' }] }])).catch(e => e);
+    assert.match(lerr2.message, /^Local model server error HTTP 400/);
+    failWith = { status: 413, body: { error: { type: 'request_too_large', message: 'Request exceeds the maximum size' } } };
+    await assert.rejects(() => new ClaudeClient({ apiKey: 'k', baseUrl: origin }).send(cmdFor(history)), /too large[\s\S]*32 MB per request/);
+    failWith = null;
+    server.close();
+
+    // local models: the agent tells the user when an attached PDF has no text layer
+    {
+      const lset = { ...settings, provider: 'local', localChatModel: 'q', rules: '' };
+      const notes = [];
+      const agentL = new Agent({
+        getSettings: () => lset, getSecret: () => '', emit: (t, d) => { if (t === 'notice') notes.push(d); }, approve: async () => true, askUser: async () => '',
+        makeClient: () => ({ send: async () => ({ stream: (async function* () { for (const e of textTurn('ok')) yield e; })() }) }),
+        Command: Cmd, checkpoints: new Checkpoints(), mcp, tasks,
+      });
+      await agentL.run('read it', undefined, A.normalizeAttachments([{ kind: 'pdf', name: 'scan.pdf', data: scanB64 }, { kind: 'pdf', name: 'good.pdf', data: pdfB64 }]).blocks);
+      assert.strictEqual(notes.length, 1);
+      assert.match(notes[0], /The PDF "scan" has no text layer/);
+    }
+
+    // Bedrock Converse: raw bytes at the request boundary only, safe unique document names
+    const twoDocs = [{ role: 'user', content: [
+      { image: { format: 'png', source: { bytes: pngB64 } } },
+      { document: { format: 'pdf', name: 'Q3 report v2', source: { bytes: pdfB64 } } },
+      { document: { format: 'pdf', name: 'Q3 report v2', source: { bytes: scanB64 } } },
+    ] }];
+    const cm = toConverseMessages(twoDocs);
+    assert.ok(Buffer.isBuffer(cm[0].content[0].image.source.bytes));
+    assert.strictEqual(cm[0].content[0].image.format, 'png');
+    assert.ok(cm[0].content[0].image.source.bytes.equals(Buffer.from(pngB64, 'base64')));
+    assert.ok(cm[0].content[1].document.source.bytes.equals(pdfBuf));
+    assert.deepStrictEqual(cm[0].content.slice(1, 3).map(b => [b.document.format, b.document.name]), [['pdf', 'Q3 report v2'], ['pdf', 'Q3 report v2 (2)']]);
+    assert.deepStrictEqual(cm[0].content[3], { text: 'See the attached document.' });   // Converse needs text next to a document
+    assert.strictEqual(typeof twoDocs[0].content[0].image.source.bytes, 'string');     // the chat history is not modified
+    const plainMsgs = [{ role: 'user', content: [{ text: 'hi' }] }];
+    assert.strictEqual(toConverseMessages(plainMsgs)[0], plainMsgs[0]);
+
+    const sentCmds = [];
+    let innerFail = null, streamFail = null;
+    const inner = { config: { marker: 1 }, send: async cmd => {
+      sentCmds.push(cmd);
+      if (innerFail) throw innerFail;
+      return { $metadata: {}, stream: (async function* () { if (streamFail) throw streamFail; for (const e of textTurn('ok')) yield e; })() };
+    } };
+    const bc = new BedrockClient({}, inner);
+    assert.strictEqual(bc.config.marker, 1);
+    const plainCmd = new ConverseStreamCommand({ modelId: 'm', messages: plainMsgs });
+    await drain(await bc.send(plainCmd));
+    assert.strictEqual(sentCmds.at(-1), plainCmd);   // no attachments: the command passes through untouched
+    await drain(await bc.send(new ConverseStreamCommand({ modelId: 'm', messages: history })));
+    const bin = sentCmds.at(-1).input;
+    assert.ok(sentCmds.at(-1) instanceof ConverseStreamCommand);
+    assert.strictEqual(bin.modelId, 'm');
+    assert.ok(bin.messages[0].content[0].image.source.bytes instanceof Uint8Array);
+    assert.ok(Buffer.from(bin.messages[0].content[1].document.source.bytes).equals(pdfBuf));
+    assert.strictEqual(bin.messages[0].content[1].document.name, 'Q3 report v2');
+    assert.strictEqual(typeof history[0].content[0].image.source.bytes, 'string');
+    // the real AWS SDK serializer accepts the converted blocks (request captured before any network use)
+    {
+      let wire;
+      const real = new BedrockClient({ region: 'us-east-1', token: { token: 'k' }, authSchemePreference: ['httpBearerAuth'], maxAttempts: 1,
+        requestHandler: { handle: async req => { wire = req; throw Object.assign(new Error('stop before the network'), { name: 'StopError' }); } } });
+      await assert.rejects(() => real.send(new ConverseStreamCommand({ modelId: 'm', messages: twoDocs })), /stop before the network/);
+      assert.strictEqual(wire.path, '/model/m/converse-stream');
+      const wc = JSON.parse(new TextDecoder().decode(wire.body)).messages[0].content;
+      assert.strictEqual(wc[0].image.format, 'png');
+      assert.strictEqual(wc[0].image.source.bytes, pngB64);
+      assert.deepStrictEqual([wc[1].document.format, wc[1].document.name, wc[1].document.source.bytes], ['pdf', 'Q3 report v2', pdfB64]);
+      assert.strictEqual(wc[2].document.name, 'Q3 report v2 (2)');
+    }
+    // models that reject attachments: a clear message, at request time or mid-stream
+    const vex = msg => Object.assign(new Error(msg), { name: 'ValidationException' });
+    innerFail = vex("This model doesn't support the image content block that you provided.");
+    await assert.rejects(() => bc.send(new ConverseStreamCommand({ modelId: 'm', messages: history })), e => /^This model doesn't accept images\. Choose a different model or remove the attachment\./.test(e.message));
+    innerFail = null; streamFail = vex('This model does not support documents.');
+    await assert.rejects(async () => drain(await bc.send(new ConverseStreamCommand({ modelId: 'm', messages: history }))), e => /^This model doesn't accept PDFs\. Choose a different model or remove the attachment\./.test(e.message));
+    streamFail = null;
+    const throttled = Object.assign(new Error('Too many requests about images'), { name: 'ThrottlingException' });
+    assert.strictEqual(friendlyError(throttled, { images: true }), throttled);                       // other errors are untouched
+    const otherVal = vex('max tokens too high');
+    assert.strictEqual(friendlyError(otherVal, { images: true, documents: true }), otherVal);
+    // a PDF above Bedrock's per-document size goes as extracted text instead of as a file
+    const bigPdfB64 = makePdf(['Large file text'], 4.6 * 1024 * 1024).toString('base64');
+    await drain(await bc.send(new ConverseStreamCommand({ modelId: 'm', messages: [{ role: 'user', content: [{ document: { format: 'pdf', name: 'big', source: { bytes: bigPdfB64 } } }, { text: 'sum' }] }] })));
+    const bigIn = sentCmds.at(-1).input.messages[0].content;
+    assert.ok(!bigIn.some(b => b.document));
+    assert.match(bigIn[0].text, /Text extracted from PDF \(1 page\): big\n```\nLarge file text/);
+
+    // agent: attachments become part of the user message; history is dropped on failure as before
+    m = mk([textTurn('I see it')]);
+    await m.agent.run('What is this?', undefined, ok.blocks);
+    assert.deepStrictEqual(m.calls[0].messages[0].content.map(b => Object.keys(b)[0]), ['image', 'document', 'text', 'text', 'text']);
+    assert.strictEqual(m.calls[0].messages[0].content[0].image.source.bytes, pngB64);
+    assert.strictEqual(m.calls[0].messages[0].content.at(-1).text, 'What is this?');
+    assert.match(m.calls[0].system[0].text, /only when the user attaches them/);
+    m = mk([textTurn('an image')]);
+    await m.agent.run('', undefined, ok.blocks.slice(0, 1));       // attachments only, no typed text
+    assert.deepStrictEqual(m.agent.messages[0].content, [ok.blocks[0]]);
+    m = mk([]); await assert.rejects(() => m.agent.run('x', undefined, ok.blocks), /no more turns/); assert.strictEqual(m.agent.messages.length, 0);
+
+    // persistence: image and document blocks survive a save/load round trip as base64 strings
+    const store2 = new ChatStore(tmp('ergo-chats-att-'));
+    const savedLog = []; pushLog(savedLog, 'user', { text: 'What is this?', attachments: ok.meta }); pushLog(savedLog, 'text', 'A picture.');
+    const chat2 = { id: store2.newId(), title: A.attachmentTitle(ok.meta), created: 1, log: savedLog, messages: history, totals: { input: 1, output: 1 } };
+    store2.save(chat2);
+    const loaded = store2.load(chat2.id);
+    assert.deepStrictEqual(loaded.messages, history);
+    assert.strictEqual(loaded.messages[0].content[0].image.source.bytes, pngB64);
+    assert.strictEqual(loaded.messages[0].content[1].document.source.bytes, pdfB64);
+    assert.deepStrictEqual(loaded.log[0].data.attachments.map(a => a.name), ['big.log', 'shot.png', 'Q3 report_v2.pdf', 'a.py']);
+    const fileSize = fs.statSync(path.join(store2.dir, chat2.id + '.json')).size;
+    assert.ok(fileSize < Buffer.byteLength(JSON.stringify(history)) + 4000, 'file data is stored once, not repeated in the transcript log');
+    // raw bytes that slip into a chat are written as base64, not as number arrays
+    const chat3 = { id: store2.newId(), title: 'B', created: 1, log: savedLog, messages: [{ role: 'user', content: [{ image: { format: 'png', source: { bytes: Buffer.from(pngB64, 'base64') } } }] }], totals: { input: 0, output: 0 } };
+    store2.save(chat3);
+    assert.strictEqual(store2.load(chat3.id).messages[0].content[0].image.source.bytes, pngB64);
+
+    // no file data in anything that is logged or shown: transcript log, index, titles, redacted dumps, errors
+    const needles = [pngB64.slice(40, 120), pdfB64.slice(40, 120), jpgB64.slice(40, 120)];
+    const clean = s => needles.every(n => !String(s).includes(n));
+    assert.ok(clean(JSON.stringify(loaded.log)));
+    assert.ok(clean(JSON.stringify(store2.index())));
+    assert.ok(clean(chat2.title)); assert.strictEqual(chat2.title, 'big.log +3 more');
+    assert.strictEqual(A.describeAttachments(ok.meta), '4 attachments: big.log, shot.png, Q3 report_v2.pdf, …');
+    const red = JSON.stringify(A.redactMessages(history));
+    assert.ok(clean(red)); assert.match(red, /608 B of data omitted/);
+    assert.ok(clean(JSON.stringify(A.redactMessages(cm))));          // also for raw-byte (Bedrock-shaped) messages
+    assert.ok(!/\d,\d+,\d+,\d+,\d+,\d+/.test(JSON.stringify(A.redactMessages(cm))));
+    assert.strictEqual(typeof history[0].content[0].image.source.bytes, 'string');   // redaction works on a copy
+    assert.ok(clean(JSON.stringify(m.events)));
+    assert.ok(clean(friendlyError(vex('image not supported'), { images: true }).message));
+    assert.ok(clean(JSON.stringify(ok.meta)));
+
+    // queue: queued messages keep their attachments, including messages with no text
+    const q = new MessageQueue();
+    const qa = q.enqueue('', 'c', [{ kind: 'image', name: 'shot.png', size: 608, data: pngB64 }]);
+    q.enqueue('plain', 'c');
+    assert.strictEqual(q.next('c').attachments[0].data, pngB64);
+    assert.strictEqual(q.list()[0].attachments[0].name, 'shot.png');
+    assert.strictEqual(q.list()[1].attachments, undefined);
+    q.remove(qa.id); q.prepend({ ...qa, paused: true });             // re-queued after a failed send
+    assert.strictEqual(q.list()[0].attachments.length, 1);
+  }
+
+  // ---- HEIC/HEIF: detection by content, conversion to JPEG, error paths
+  {
+    const A = require('../src/attachments');
+    const { heicToJpeg, flattenOnWhite, HEIC_MAX_BYTES } = require('../src/heic');
+    const jpegJs = require('jpeg-js');
+    const fx = require('./fixtures/heic');
+    const heic = k => Buffer.from(fx[k], 'base64');
+
+    // hand-built ftyp boxes: [size][ftyp][major][minor version][compatible brands...]
+    const ftyp = (major, compat = []) => {
+      const b = Buffer.alloc(16 + compat.length * 4);
+      b.writeUInt32BE(b.length, 0); b.write('ftyp', 4, 'latin1'); b.write(major, 8, 'latin1');
+      compat.forEach((c, i) => b.write(c, 16 + i * 4, 'latin1'));
+      return Buffer.concat([b, Buffer.from('....meta')]);
+    };
+    for (const brand of ['heic', 'heix', 'hevc', 'hevx', 'heim', 'heis', 'mif1', 'msf1', 'heif']) {
+      assert.strictEqual(A.isHeic(ftyp(brand)), true, 'major brand ' + brand);
+      assert.strictEqual(A.isHeic(ftyp('isom', ['iso2', brand])), true, 'compatible brand ' + brand);
+    }
+    assert.strictEqual(A.isHeic(ftyp('heic', ['mif1', 'miaf'])), true);
+    assert.strictEqual(A.isHeic(new Uint8Array(ftyp('heic'))), true);
+    for (const k of ['plain', 'rotated', 'multi']) assert.strictEqual(A.isHeic(heic(k)), true);
+    assert.strictEqual(A.isHeic(ftyp('avif', ['mif1', 'miaf'])), false);        // AVIF is not HEIC
+    assert.strictEqual(A.isHeic(ftyp('isom', ['iso2', 'mp41'])), false);        // an MP4 video
+    assert.strictEqual(A.isHeic(ftyp('qt  ')), false);
+    assert.strictEqual(A.isHeic(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52])), false);   // PNG
+    assert.strictEqual(A.isHeic(Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46, 0, 1, 1, 0, 0, 1])), false);               // JPEG
+    assert.strictEqual(A.isHeic(require('crypto').randomBytes(64).fill(0x41, 4, 8)), false);   // random file
+    assert.strictEqual(A.isHeic(Buffer.from('this is a text file that mentions heic and ftyp')), false);
+    assert.strictEqual(A.isHeic(ftyp('heic').subarray(0, 11)), false);          // truncated header
+    assert.strictEqual(A.isHeic(ftyp('heic').subarray(0, 8)), false);
+    assert.strictEqual(A.isHeic(Buffer.alloc(0)), false);
+    assert.strictEqual(A.isHeic(undefined), false);
+    const lying = ftyp('isom', ['heic']); lying.writeUInt32BE(16, 0);           // the box ends before the brand
+    assert.strictEqual(A.isHeic(lying), false);
+
+    // by name and MIME type as well; the JPEG keeps the base name
+    assert.deepStrictEqual(['IMG_1.HEIC', 'a.heif'].map(n => A.classify(n, '')), ['heic', 'heic']);
+    assert.deepStrictEqual(['image/heic', 'image/heif', 'image/heic-sequence'].map(t => A.classify('photo', t)), ['heic', 'heic', 'heic']);
+    assert.strictEqual(A.classify('a.avif', 'image/avif'), 'unsupported');
+    assert.strictEqual(A.heicJpegName('IMG_0001.HEIC'), 'IMG_0001.jpg');
+    assert.strictEqual(A.heicJpegName('trip.photo.heif'), 'trip.photo.jpg');
+    assert.strictEqual(A.heicJpegName('pasted'), 'pasted.jpg');
+
+    // real conversion of real HEIC files (HEVC-coded) with libheif-js and jpeg-js
+    const px = (img, x, y) => [...img.data.subarray((y * img.width + x) * 4, (y * img.width + x) * 4 + 3)];
+    const near = (a, b) => a.every((v, i) => Math.abs(v - b[i]) < 60);
+    const checkPicture = (jpeg, tl) => {
+      assert.strictEqual(A.sniffImageFormat(jpeg), 'jpeg');
+      const img = jpegJs.decode(jpeg, { useTArray: true });
+      const w = img.width, h = img.height;
+      assert.ok(near(px(img, 4, 4), tl), 'top left ' + px(img, 4, 4));
+      assert.ok(near(px(img, w - 5, 4), [0, 0, 220]), 'top right is blue: ' + px(img, w - 5, 4));
+      assert.ok(near(px(img, 4, h - 5), [220, 0, 0]), 'bottom left is red: ' + px(img, 4, h - 5));
+      return img;
+    };
+    const plain = await heicToJpeg(heic('plain'));
+    assert.ok(Buffer.isBuffer(plain.jpeg));
+    assert.deepStrictEqual([plain.width, plain.height, plain.images], [64, 48, 1]);
+    checkPicture(plain.jpeg, [0, 200, 0]);
+    assert.strictEqual((await heicToJpeg(new Uint8Array(heic('plain')).buffer)).width, 64);   // ArrayBuffer input
+    // a sideways-stored photo comes out upright (64x48, green quarter top left), like the plain one
+    const rot = await heicToJpeg(heic('rotated'));
+    assert.deepStrictEqual([rot.width, rot.height], [64, 48]);
+    checkPicture(rot.jpeg, [0, 200, 0]);
+    // metadata is not carried over: the source has EXIF with a GPS position, the JPEG has no EXIF segment at all
+    assert.ok(heic('rotated').includes('TestCam') && heic('rotated').includes('Exif'));
+    assert.ok(!rot.jpeg.includes('Exif') && !rot.jpeg.includes('TestCam'));
+    for (let i = 2; i < rot.jpeg.length - 4 && rot.jpeg[i] === 0xff && rot.jpeg[i + 1] !== 0xda;) {   // walk the JPEG segments
+      assert.notStrictEqual(rot.jpeg[i + 1], 0xe1, 'no APP1 (EXIF/XMP) segment');
+      i += 2 + rot.jpeg.readUInt16BE(i + 2);
+    }
+    // several images in one file: the primary one is used (here the second: 40x40, white quarter)
+    const multi = await heicToJpeg(heic('multi'));
+    assert.deepStrictEqual([multi.width, multi.height, multi.images], [40, 40, 2]);
+    checkPicture(multi.jpeg, [255, 255, 255]);
+    // the converted JPEG then passes the normal image checks in the main process
+    const viaMain = A.normalizeAttachments([{ kind: 'image', name: A.heicJpegName('IMG_1.HEIC'), data: rot.jpeg.toString('base64'), convertedFrom: 'heic' }]);
+    assert.deepStrictEqual(viaMain.blocks[0].image.format, 'jpeg');
+    assert.deepStrictEqual([viaMain.meta[0].name, viaMain.meta[0].convertedFrom], ['IMG_1.jpg', 'heic']);
+    assert.strictEqual(A.normalizeAttachments([{ kind: 'image', name: 'x.png', data: rot.jpeg.toString('base64'), convertedFrom: 'evil' }]).meta[0].convertedFrom, undefined);
+    // an unconverted HEIC can never be sent as an image
+    assert.match(A.normalizeAttachments([{ kind: 'image', name: 'IMG_1.heic', data: fx.plain }]).error, /HEIC image that was not converted/);
+
+    // failures reject with a code and never throw synchronously (libheif prints its own parse errors: mute them here)
+    const code = async (input, opts) => {
+      const log = console.log; console.log = () => {};
+      try { await heicToJpeg(input, opts); return 'ok'; } catch (e) { return e.code; } finally { console.log = log; }
+    };
+    const corrupt = Buffer.from(heic('plain')); corrupt.fill(0x55, 120);
+    assert.strictEqual(await code(corrupt), 'decode');                                   // damaged file
+    assert.strictEqual(await code(heic('plain').subarray(0, 100)), 'decode');            // cut short
+    assert.strictEqual(await code(ftyp('heic')), 'decode');                              // only a header
+    assert.strictEqual(await code(Buffer.from('plain text, not a picture')), 'not_heic');
+    assert.strictEqual(await code(plain.jpeg), 'not_heic');
+    assert.strictEqual(await code(Buffer.alloc(0)), 'empty');
+    for (const bad of ['/etc/passwd', fx.plain, { path: '/x' }, [1, 2], null, undefined, 7]) assert.strictEqual(await code(bad), 'invalid');   // bytes only
+    const tooBig = Buffer.alloc(HEIC_MAX_BYTES + 1); heic('plain').copy(tooBig);
+    assert.strictEqual(await code(tooBig), 'too_large');
+    // a variant the decoder cannot handle, or an encoder failure, is reported the same way
+    assert.strictEqual(await code(heic('plain'), { decode: async () => { throw new Error('Unsupported codec'); } }), 'decode');
+    assert.strictEqual(await code(heic('plain'), { encode: () => { throw new Error('out of memory'); } }), 'decode');
+    // transparent pixels are put on white before JPEG encoding
+    const rgba = new Uint8ClampedArray([10, 20, 30, 0, 100, 100, 100, 255, 255, 0, 0, 128]);
+    flattenOnWhite(rgba);
+    assert.deepStrictEqual([...rgba], [255, 255, 255, 255, 100, 100, 100, 255, 255, 127, 127, 255]);
+    let flattened = null;
+    await heicToJpeg(heic('plain'), { decode: async () => ({ width: 1, height: 1, data: new Uint8ClampedArray([0, 0, 0, 0]), hasAlpha: true }), encode: img => { flattened = [...img.data]; return Buffer.from([0xff, 0xd8, 0xff]); } });
+    assert.deepStrictEqual(flattened, [255, 255, 255, 255]);
+  }
+
   await tasks.stopAll();
   await mcp.closeAll();
   console.log('all tests passed');

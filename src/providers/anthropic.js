@@ -58,6 +58,14 @@ function toAnthropicMessages(system, messages, opts = {}) {
           ...(b.toolResult.status === 'error' ? { is_error: true } : {}),
         });
       }
+      // Attachments go before the text, as Anthropic recommends for images and documents.
+      for (const b of m.content || []) {
+        if (b.image && b.image.source && typeof b.image.source.bytes === 'string') {
+          blocks.push({ type: 'image', source: { type: 'base64', media_type: 'image/' + b.image.format, data: b.image.source.bytes } });
+        } else if (b.document && b.document.source && typeof b.document.source.bytes === 'string') {
+          blocks.push({ type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: b.document.source.bytes } });
+        }
+      }
       const text = (m.content || []).filter(b => b.text).map(b => b.text).join('\n');
       if (text) blocks.push({ type: 'text', text });
       if (blocks.length) out.push({ role: 'user', content: blocks });
@@ -134,6 +142,9 @@ class ClaudeClient {
       const text = await res.text();
       let detail = text.slice(0, 500);
       try { const j = JSON.parse(text); detail = (j.error && (j.error.message || j.error.type)) || detail; } catch {}
+      if (res.status === 413 || /request_too_large|exceeds? the maximum|too large/i.test(detail)) {
+        throw new Error(`Claude rejected the request as too large (HTTP ${res.status}): ${detail} Claude accepts up to 32 MB per request, including earlier attachments in this chat, and up to 5 MB per image. Remove an attachment or start a new chat.`);
+      }
       throw new Error(`Claude API error HTTP ${res.status}: ${detail}`);
     }
     return { stream: this._events(res, abortSignal), thinkingActive };

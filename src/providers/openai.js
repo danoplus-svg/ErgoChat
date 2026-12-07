@@ -2,7 +2,28 @@
 // It accepts the same command input as Bedrock ConverseStream and yields the same stream events,
 // so the agent loop does not care which one it is talking to.
 
-function toOpenAIMessages(system, messages) {
+const { pdfTextBlock } = require('../attachments');
+const { extractPdfText } = require('../pdf');
+
+const IMAGE_HINT = 'This local model may not support images. Use a vision-capable model.';
+const looksImageRelated = s => /image|vision|multimodal|multi-modal|mmproj|content.{0,40}(must be|should be|expected).{0,20}string|invalid type for.{0,20}content/i.test(String(s || ''));
+
+// Local servers cannot take PDF files, so each PDF is replaced by its extracted
+// text. Returns a Map from the document block's base64 data to that text.
+async function documentTexts(messages) {
+  const out = new Map();
+  for (const m of messages || []) {
+    for (const b of m.content || []) {
+      const data = b.document && b.document.source && b.document.source.bytes;
+      if (typeof data !== 'string' || out.has(data)) continue;
+      out.set(data, pdfTextBlock(b.document.name, await extractPdfText(data)));
+    }
+  }
+  return out;
+}
+
+// opts.docTexts: Map from documentTexts(). Without it a PDF becomes a short placeholder.
+function toOpenAIMessages(system, messages, opts = {}) {
   const out = [];
   const sys = (system || []).map(s => s.text).filter(Boolean).join('\n');
   if (sys) out.push({ role: 'system', content: sys });
@@ -20,8 +41,21 @@ function toOpenAIMessages(system, messages) {
       for (const b of m.content) {
         if (b.toolResult) out.push({ role: 'tool', tool_call_id: b.toolResult.toolUseId, content: b.toolResult.content.map(c => c.text || '').join('\n') });
       }
-      const text = m.content.filter(b => b.text).map(b => b.text).join('\n');
-      if (text) out.push({ role: 'user', content: text });
+      const texts = [], images = [];
+      for (const b of m.content) {
+        if (b.image && b.image.source && typeof b.image.source.bytes === 'string') {
+          images.push({ type: 'image_url', image_url: { url: `data:image/${b.image.format};base64,${b.image.source.bytes}` } });
+        } else if (b.document && b.document.source) {
+          const t = opts.docTexts && opts.docTexts.get(b.document.source.bytes);
+          texts.push(t || `[PDF attachment "${b.document.name}": its text is not available.]`);
+        } else if (b.text) {
+          texts.push(b.text);
+        }
+      }
+      const text = texts.join('\n');
+      // Plain string content unless there are images (many local servers only accept strings).
+      if (images.length) out.push({ role: 'user', content: [...(text ? [{ type: 'text', text }] : []), ...images] });
+      else if (text) out.push({ role: 'user', content: text });
     }
   }
   return out;
@@ -68,7 +102,7 @@ class OpenAICompatClient {
     const input = cmd.input;
     const body = {
       model: input.modelId || 'local-model',
-      messages: toOpenAIMessages(input.system, input.messages),
+      messages: toOpenAIMessages(input.system, input.messages, { docTexts: await documentTexts(input.messages) }),
       stream: true,
       stream_options: { include_usage: true },
       max_tokens: (input.inferenceConfig && input.inferenceConfig.maxTokens) || 4096,
@@ -88,11 +122,16 @@ class OpenAICompatClient {
       if (e && e.name === 'AbortError') throw e;
       throw new Error(`Can't reach the local model server at ${this.baseUrl}. Is it running, with its server turned on? (${e.cause && e.cause.code || e.message})`);
     }
-    if (!res.ok) throw new Error(`Local model server error HTTP ${res.status}: ${(await res.text()).slice(0, 400)}`);
-    return { stream: this._events(res, abortSignal) };
+    const withImages = body.messages.some(m => Array.isArray(m.content));
+    if (!res.ok) {
+      const detail = (await res.text()).slice(0, 400);
+      if (withImages && looksImageRelated(detail)) throw new Error(`${IMAGE_HINT} (Server said HTTP ${res.status}: ${detail})`);
+      throw new Error(`Local model server error HTTP ${res.status}: ${detail}`);
+    }
+    return { stream: this._events(res, abortSignal, withImages) };
   }
 
-  async *_events(res, abortSignal) {
+  async *_events(res, abortSignal, withImages) {
     const splitter = new ThinkSplitter();
     const calls = new Map();       // index -> {id, name, started, pending}
     let finish = '', usage = null, chars = 0;
@@ -143,7 +182,11 @@ class OpenAICompatClient {
           const data = line.slice(5).trim();
           if (!data || data === '[DONE]') continue;
           let chunk; try { chunk = JSON.parse(data); } catch { continue; }
-          if (chunk.error) throw new Error('Local model error: ' + (chunk.error.message || JSON.stringify(chunk.error)));
+          if (chunk.error) {
+            const detail = String(chunk.error.message || JSON.stringify(chunk.error));
+            if (withImages && looksImageRelated(detail)) throw new Error(`${IMAGE_HINT} (Server said: ${detail.slice(0, 400)})`);
+            throw new Error('Local model error: ' + detail);
+          }
           yield* handle(chunk);
         }
       }
@@ -163,4 +206,4 @@ async function listModels(baseUrl, apiKey) {
   return (j.data || j.models || []).map(m => m.id || m.name).filter(Boolean);
 }
 
-module.exports = { OpenAICompatClient, toOpenAIMessages, toOpenAITools, ThinkSplitter, listModels };
+module.exports = { OpenAICompatClient, toOpenAIMessages, toOpenAITools, documentTexts, ThinkSplitter, listModels, IMAGE_HINT };
