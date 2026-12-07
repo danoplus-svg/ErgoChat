@@ -57,10 +57,13 @@ function startChat(c) {
 
 function createWindow() {
   win = new BrowserWindow({
-    width: 1180, height: 780, minWidth: 700, minHeight: 440, title: 'Highpower ErgoChat',
+    width: 1180, height: 780, minWidth: 700, minHeight: 440, title: `Highpower ErgoChat ${app.getVersion()}`, icon: path.join(__dirname, 'build', 'icon.png'),
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
+  if (process.platform === 'darwin' && app.dock) { try { app.dock.setIcon(path.join(__dirname, 'build', 'icon.png')); } catch {} }
   win.setMenuBarVisibility(false);
+  // keep the version in the title bar (the page <title> would otherwise replace it)
+  win.on('page-title-updated', e => e.preventDefault());
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
   win.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:/.test(url)) shell.openExternal(url); return { action: 'deny' }; });
   win.webContents.on('will-navigate', e => e.preventDefault());
