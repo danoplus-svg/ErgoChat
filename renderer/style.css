@@ -4,7 +4,7 @@
 html,body { height:100%; margin:0; }
 body { display:flex; flex-direction:column; background:var(--bg); color:var(--fg); font:14px/1.5 -apple-system,"Segoe UI",system-ui,sans-serif; }
 header,footer { display:flex; gap:8px; align-items:center; padding:8px 12px; border-color:var(--line); }
-header { border-bottom:1px solid; } footer { border-top:1px solid; align-items:flex-end; }
+header { border-bottom:1px solid; } footer { border-top:1px solid; align-items:stretch; }
 .spacer { flex:1; } #usage { color:var(--muted); font-size:12px; }
 button { background:var(--bot); color:var(--fg); border:1px solid var(--line); border-radius:6px; padding:5px 10px; cursor:pointer; font:inherit; }
 button:hover { border-color:var(--accent); } #btn-send { background:var(--accent); color:#fff; border-color:var(--accent); }
@@ -87,3 +87,4 @@ main { min-height:0; }
 #queue-list li:has(.qedit) .qcontrols { padding-top:3px; flex:none; }
 
 #status { padding: 4px 14px; font-size: 12px; color: var(--muted, #8a8f98); font-variant-numeric: tabular-nums; }
+footer button { align-self:stretch; padding:0 18px; }
