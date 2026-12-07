@@ -391,16 +391,24 @@ function fillClaudeModels(models, current) {
   for (const m of list) { const o = document.createElement('option'); o.value = m.id; o.textContent = m.name === m.id ? m.id : `${m.name} (${m.id})`; sel.appendChild(o); }
   sel.value = current || (list[0] && list[0].id) || '';
 }
-$('refreshclaude').onclick = async () => {
+async function refreshClaudeModels() {
   const st = $('claudemodelstate'); st.textContent = 'Looking…';
   const r = await window.api.listClaudeModels($('claudekey').value);
   if (r.error) { st.textContent = r.error; return; }
   fillClaudeModels(r.models, $('claudemodel').value);
   st.textContent = `Found ${r.models.length} model(s).`;
-};
+}
+$('refreshclaude').onclick = refreshClaudeModels;
+// Refresh automatically once a full-looking key is typed or pasted.
+let claudeKeyTimer;
+$('claudekey').addEventListener('input', () => {
+  clearTimeout(claudeKeyTimer);
+  if ($('claudekey').value.trim().length >= 20) claudeKeyTimer = setTimeout(refreshClaudeModels, 600);
+});
 $('btn-settings').onclick = async () => {
   settings = await window.api.getSettings();
-  fillClaudeModels(CLAUDE_FALLBACK, settings.claudeModel); $('claudemodelstate').textContent = 'Using the built-in list. Click Refresh list to fetch yours (needs a saved key).';
+  fillClaudeModels(CLAUDE_FALLBACK, settings.claudeModel); $('claudemodelstate').textContent = settings.hasClaudeKey ? 'Loading your models…' : 'Using the built-in list. Enter your key to load yours.';
+  if (settings.hasClaudeKey) setTimeout(refreshClaudeModels, 0);
   for (const el of form.elements) {
     if (!el.name || el.type === 'password') continue;
     if (el.type === 'checkbox') el.checked = !!settings[el.name];
