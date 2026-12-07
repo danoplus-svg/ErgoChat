@@ -46,7 +46,7 @@
       <div id="attachments" hidden></div>
       <footer>
         <textarea id="input" rows="2" placeholder="Message Ergo…  (Enter to send, Shift+Enter for a new line; drop, paste or 📎 to attach files)"></textarea>
-        <button type="button" id="btn-attach" title="Attach files: text and code, images (PNG, JPEG, GIF, WebP) and PDFs. You can also drop files on the window or paste a screenshot." aria-label="Attach files">📎</button>
+        <button type="button" id="btn-attach" title="Attach files: text and code, images (PNG, JPEG, GIF, WebP; HEIC is converted to JPEG) and PDFs. You can also drop files on the window or paste a screenshot." aria-label="Attach files">📎</button>
         <input type="file" id="file-input" multiple hidden>
         <button id="btn-send">Send</button>
         <button id="btn-stop" hidden>Stop</button>
@@ -55,7 +55,7 @@
   </section>
 </div>
 
-<div id="drop-overlay" hidden><div class="drop-card"><b>Drop files to attach</b><span>Text and code files, images (PNG, JPEG, GIF, WebP) and PDFs · up to 10 per message</span></div></div>
+<div id="drop-overlay" hidden><div class="drop-card"><b>Drop files to attach</b><span>Text and code files, images (PNG, JPEG, GIF, WebP, HEIC) and PDFs · up to 10 per message</span></div></div>
 
 <dialog id="dlg">
   <form method="dialog" id="form">

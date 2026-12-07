@@ -21,6 +21,7 @@
     imageMaxEdge: 8000,           // pixels; larger images are downscaled
     pdfBytes: 20 * MB,            // per PDF
     totalBytes: 20 * MB,          // all attachments of one message (keeps a Claude request under 32 MB)
+    heicBytes: 25 * MB,           // per HEIC/HEIF file before it is converted to JPEG
     thumbChars: 150000,           // max length of a transcript thumbnail data URL
     nameChars: 120,
   };
@@ -40,7 +41,7 @@
   // Well-known binary formats: rejected by name without reading the file.
   const BINARY_EXT = new Set(('doc docx xls xlsx ppt pptx odt ods odp rtf pages numbers key zip gz tgz bz2 xz 7z rar tar jar war iso dmg pkg deb rpm ' +
     'exe dll so dylib bin dat o a lib class pyc wasm msi app apk ipa mp3 wav flac ogg m4a aac mp4 mov avi mkv webm wmv ' +
-    'bmp tif tiff heic heif ico psd ai eps raw avif jxl ttf otf woff woff2 sqlite db mdb f3d step stp stl dwg dxf').split(' '));
+    'bmp tif tiff ico psd ai eps raw avif jxl ttf otf woff woff2 sqlite db mdb f3d step stp stl dwg dxf').split(' '));
 
   function extOf(name) {
     const base = String(name || '').split(/[\\/]/).pop().toLowerCase();
@@ -49,10 +50,39 @@
     return base.slice(i + 1);                            // ".gitignore" -> "gitignore"
   }
 
-  // 'image' | 'pdf' | 'text' | 'unsupported' | 'unknown' (unknown = decide by looking at the bytes).
+  const HEIC_EXT = new Set(['heic', 'heif']);
+  const HEIC_MIME = new Set(['image/heic', 'image/heif', 'image/heic-sequence', 'image/heif-sequence']);
+  const HEIC_BRANDS = new Set(['heic', 'heix', 'hevc', 'hevx', 'heim', 'heis', 'mif1', 'msf1', 'heif']);
+
+  // HEIC/HEIF by content: an ISO-BMFF "ftyp" box at bytes 4-8 whose major or
+  // compatible brands name a HEIF image. The name and MIME type are not
+  // needed (macOS and browsers often report no MIME type for HEIC).
+  function isHeic(bytes) {
+    const b = bytes || [];
+    if (b.length < 12) return false;
+    if (b[4] !== 0x66 || b[5] !== 0x74 || b[6] !== 0x79 || b[7] !== 0x70) return false;   // "ftyp"
+    const brand = i => String.fromCharCode(b[i], b[i + 1], b[i + 2], b[i + 3]);
+    const major = brand(8);
+    if (major === 'avif' || major === 'avis') return false;   // AVIF lists mif1 as compatible but is not HEIC
+    if (HEIC_BRANDS.has(major)) return true;
+    const size = ((b[0] << 24) | (b[1] << 16) | (b[2] << 8) | b[3]) >>> 0;
+    const end = Math.min(size, b.length, 256);
+    for (let i = 16; i + 4 <= end; i += 4) if (HEIC_BRANDS.has(brand(i))) return true;
+    return false;
+  }
+
+  // "photo.heic" -> "photo.jpg"
+  function heicJpegName(name) {
+    const n = safeName(name);
+    return /\.(heic|heif)$/i.test(n) ? n.replace(/\.(heic|heif)$/i, '.jpg') : n + '.jpg';
+  }
+
+  // 'image' | 'heic' | 'pdf' | 'text' | 'unsupported' | 'unknown' (unknown = decide by looking at the bytes).
+  // 'heic' images are converted to JPEG before they are attached.
   function classify(name, mime) {
     const ext = extOf(name);
     const type = String(mime || '').toLowerCase().split(';')[0].trim();
+    if (HEIC_EXT.has(ext) || HEIC_MIME.has(type)) return 'heic';
     if (IMAGE_EXT[ext] || IMAGE_MIME[type]) return 'image';
     if (ext === 'pdf' || type === 'application/pdf') return 'pdf';
     if (TEXT_EXT.has(ext) || type.startsWith('text/') || TEXT_MIME.has(type)) return 'text';
@@ -256,11 +286,13 @@
         total += size;
         if (a.kind === 'image') {
           if (size > LIMITS.imageBytes) return { error: `"${name}" is ${formatSize(size)}. Images can be up to ${formatSize(LIMITS.imageBytes)} each.` };
-          const format = sniffImageFormat(base64Head(a.data, 16));
+          const head = base64Head(a.data, 256);
+          const format = sniffImageFormat(head);
+          if (!format && isHeic(head)) return { error: `"${name}" is a HEIC image that was not converted to JPEG, so it cannot be sent.` };
           if (!format) return { error: `"${name}" is not a PNG, JPEG, GIF or WebP image.` };
           images.push({ image: { format, source: { bytes: a.data } } });
           const thumb = typeof a.thumb === 'string' && a.thumb.length <= LIMITS.thumbChars && THUMB_RE.test(a.thumb) ? a.thumb : '';
-          meta.push({ kind: 'image', name, size, format, ...(thumb ? { thumb } : {}) });
+          meta.push({ kind: 'image', name, size, format, ...(thumb ? { thumb } : {}), ...(a.convertedFrom === 'heic' ? { convertedFrom: 'heic' } : {}) });
         } else {
           if (size > LIMITS.pdfBytes) return { error: `"${name}" is ${formatSize(size)}. PDFs can be up to ${formatSize(LIMITS.pdfBytes)} each.` };
           if (!isPdf(base64Head(a.data, 1032))) return { error: `"${name}" does not look like a valid PDF.` };
@@ -323,7 +355,7 @@
   }
 
   return {
-    LIMITS, IMAGE_FORMATS, extOf, classify, imageFormat, sniffImageFormat, isPdf, hasNul, trimUtf8Tail, isValidUtf8, looksLikeText,
+    LIMITS, IMAGE_FORMATS, extOf, classify, imageFormat, sniffImageFormat, isHeic, heicJpegName, isPdf, hasNul, trimUtf8Tail, isValidUtf8, looksLikeText,
     utf8Length, truncateUtf8, decodeText, formatSize, safeName, sanitizeDocName, fenceFor, textFileBlock, pdfTextBlock,
     isBase64, base64Size, base64Head, normalizeAttachments, buildUserContent, isAttachment, hasAttachments, redactMessages,
     describeAttachments, attachmentTitle,
