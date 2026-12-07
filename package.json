@@ -84,5 +84,8 @@
   "repository": {
     "type": "git",
     "url": "https://github.com/danoplus-svg/ErgoChat.git"
+  },
+  "overrides": {
+    "tar": "^8.0.2"
   }
 }
