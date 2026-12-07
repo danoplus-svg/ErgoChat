@@ -7,6 +7,14 @@ on:
   push:
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      only:
+        description: 'Build only this OS (macos, windows or ubuntu); blank builds all'
+        default: ''
+      publish:
+        description: 'Upload to the release for the version in package.json (v<version>)'
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -32,23 +40,48 @@ jobs:
           - { os: ubuntu-latest, args: '--linux --x64' }
     runs-on: ${{ matrix.os }}
     steps:
+      - name: Decide whether this job runs
+        id: gate
+        shell: bash
+        run: |
+          only="${{ github.event_name == 'workflow_dispatch' && inputs.only || '' }}"
+          if [ -z "$only" ] || [[ "${{ matrix.os }}" == "$only"* ]]; then echo "run=true" >> "$GITHUB_OUTPUT"; else echo "run=false" >> "$GITHUB_OUTPUT"; fi
+          if [[ "${{ github.ref }}" == refs/tags/v* || "${{ github.event_name == 'workflow_dispatch' && inputs.publish }}" == "true" ]]; then echo "publish=always" >> "$GITHUB_OUTPUT"; else echo "publish=never" >> "$GITHUB_OUTPUT"; fi
       - uses: actions/checkout@v4
+        if: steps.gate.outputs.run == 'true'
       - uses: actions/setup-node@v4
+        if: steps.gate.outputs.run == 'true'
         with: { node-version: 20, cache: npm }
       - run: npm ci
+        if: steps.gate.outputs.run == 'true'
       # Unsigned by default. To sign/notarize the Mac build, add these repo
       # secrets: CSC_LINK, CSC_KEY_PASSWORD, APPLE_ID, APPLE_APP_SPECIFIC_PASSWORD, APPLE_TEAM_ID.
+      # They are only exported when set: an empty CSC_LINK makes electron-builder fail.
+      - name: Enable signing when secrets exist
+        if: steps.gate.outputs.run == 'true'
+        shell: bash
+        env:
+          S_CSC_LINK: ${{ secrets.CSC_LINK }}
+          S_CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          S_APPLE_ID: ${{ secrets.APPLE_ID }}
+          S_APPLE_PW: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          S_APPLE_TEAM: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          if [ -n "$S_CSC_LINK" ]; then
+            echo "CSC_LINK=$S_CSC_LINK" >> "$GITHUB_ENV"
+            echo "CSC_KEY_PASSWORD=$S_CSC_KEY_PASSWORD" >> "$GITHUB_ENV"
+            [ -n "$S_APPLE_ID" ] && { echo "APPLE_ID=$S_APPLE_ID" >> "$GITHUB_ENV"; echo "APPLE_APP_SPECIFIC_PASSWORD=$S_APPLE_PW" >> "$GITHUB_ENV"; echo "APPLE_TEAM_ID=$S_APPLE_TEAM" >> "$GITHUB_ENV"; }
+          else
+            echo "CSC_IDENTITY_AUTO_DISCOVERY=false" >> "$GITHUB_ENV"
+          fi
+          exit 0
       - name: Build installers
-        run: npx electron-builder ${{ matrix.args }} --publish ${{ startsWith(github.ref, 'refs/tags/v') && 'always' || 'never' }}
+        if: steps.gate.outputs.run == 'true'
+        run: npx electron-builder ${{ matrix.args }} --publish ${{ steps.gate.outputs.publish }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          CSC_LINK: ${{ secrets.CSC_LINK }}
-          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
       - uses: actions/upload-artifact@v4
-        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        if: ${{ steps.gate.outputs.run == 'true' && steps.gate.outputs.publish == 'never' }}
         with:
           name: installers-${{ matrix.os }}
           path: dist/*.*
