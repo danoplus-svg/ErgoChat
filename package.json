@@ -82,15 +82,15 @@
     "artifactName": "${productName}-${version}-${os}-${arch}.${ext}",
     "publish": {
       "provider": "github",
-      "owner": "danoplus-svg",
+      "owner": "highpower-security",
       "repo": "ErgoChat",
       "releaseType": "release"
     }
   },
-  "homepage": "https://github.com/danoplus-svg/ErgoChat",
+  "homepage": "https://github.com/highpower-security/ErgoChat",
   "repository": {
     "type": "git",
-    "url": "https://github.com/danoplus-svg/ErgoChat.git"
+    "url": "https://github.com/highpower-security/ErgoChat.git"
   },
   "overrides": {
     "tar": "^8.0.2"
