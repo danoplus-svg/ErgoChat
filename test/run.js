@@ -946,6 +946,117 @@ const ev = (...a) => a;
     assert.strictEqual(q.list()[0].attachments.length, 1);
   }
 
+  // ---- HEIC/HEIF: detection by content, conversion to JPEG, error paths
+  {
+    const A = require('../src/attachments');
+    const { heicToJpeg, flattenOnWhite, HEIC_MAX_BYTES } = require('../src/heic');
+    const jpegJs = require('jpeg-js');
+    const fx = require('./fixtures/heic');
+    const heic = k => Buffer.from(fx[k], 'base64');
+
+    // hand-built ftyp boxes: [size][ftyp][major][minor version][compatible brands...]
+    const ftyp = (major, compat = []) => {
+      const b = Buffer.alloc(16 + compat.length * 4);
+      b.writeUInt32BE(b.length, 0); b.write('ftyp', 4, 'latin1'); b.write(major, 8, 'latin1');
+      compat.forEach((c, i) => b.write(c, 16 + i * 4, 'latin1'));
+      return Buffer.concat([b, Buffer.from('....meta')]);
+    };
+    for (const brand of ['heic', 'heix', 'hevc', 'hevx', 'heim', 'heis', 'mif1', 'msf1', 'heif']) {
+      assert.strictEqual(A.isHeic(ftyp(brand)), true, 'major brand ' + brand);
+      assert.strictEqual(A.isHeic(ftyp('isom', ['iso2', brand])), true, 'compatible brand ' + brand);
+    }
+    assert.strictEqual(A.isHeic(ftyp('heic', ['mif1', 'miaf'])), true);
+    assert.strictEqual(A.isHeic(new Uint8Array(ftyp('heic'))), true);
+    for (const k of ['plain', 'rotated', 'multi']) assert.strictEqual(A.isHeic(heic(k)), true);
+    assert.strictEqual(A.isHeic(ftyp('avif', ['mif1', 'miaf'])), false);        // AVIF is not HEIC
+    assert.strictEqual(A.isHeic(ftyp('isom', ['iso2', 'mp41'])), false);        // an MP4 video
+    assert.strictEqual(A.isHeic(ftyp('qt  ')), false);
+    assert.strictEqual(A.isHeic(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52])), false);   // PNG
+    assert.strictEqual(A.isHeic(Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46, 0, 1, 1, 0, 0, 1])), false);               // JPEG
+    assert.strictEqual(A.isHeic(require('crypto').randomBytes(64).fill(0x41, 4, 8)), false);   // random file
+    assert.strictEqual(A.isHeic(Buffer.from('this is a text file that mentions heic and ftyp')), false);
+    assert.strictEqual(A.isHeic(ftyp('heic').subarray(0, 11)), false);          // truncated header
+    assert.strictEqual(A.isHeic(ftyp('heic').subarray(0, 8)), false);
+    assert.strictEqual(A.isHeic(Buffer.alloc(0)), false);
+    assert.strictEqual(A.isHeic(undefined), false);
+    const lying = ftyp('isom', ['heic']); lying.writeUInt32BE(16, 0);           // the box ends before the brand
+    assert.strictEqual(A.isHeic(lying), false);
+
+    // by name and MIME type as well; the JPEG keeps the base name
+    assert.deepStrictEqual(['IMG_1.HEIC', 'a.heif'].map(n => A.classify(n, '')), ['heic', 'heic']);
+    assert.deepStrictEqual(['image/heic', 'image/heif', 'image/heic-sequence'].map(t => A.classify('photo', t)), ['heic', 'heic', 'heic']);
+    assert.strictEqual(A.classify('a.avif', 'image/avif'), 'unsupported');
+    assert.strictEqual(A.heicJpegName('IMG_0001.HEIC'), 'IMG_0001.jpg');
+    assert.strictEqual(A.heicJpegName('trip.photo.heif'), 'trip.photo.jpg');
+    assert.strictEqual(A.heicJpegName('pasted'), 'pasted.jpg');
+
+    // real conversion of real HEIC files (HEVC-coded) with libheif-js and jpeg-js
+    const px = (img, x, y) => [...img.data.subarray((y * img.width + x) * 4, (y * img.width + x) * 4 + 3)];
+    const near = (a, b) => a.every((v, i) => Math.abs(v - b[i]) < 60);
+    const checkPicture = (jpeg, tl) => {
+      assert.strictEqual(A.sniffImageFormat(jpeg), 'jpeg');
+      const img = jpegJs.decode(jpeg, { useTArray: true });
+      const w = img.width, h = img.height;
+      assert.ok(near(px(img, 4, 4), tl), 'top left ' + px(img, 4, 4));
+      assert.ok(near(px(img, w - 5, 4), [0, 0, 220]), 'top right is blue: ' + px(img, w - 5, 4));
+      assert.ok(near(px(img, 4, h - 5), [220, 0, 0]), 'bottom left is red: ' + px(img, 4, h - 5));
+      return img;
+    };
+    const plain = await heicToJpeg(heic('plain'));
+    assert.ok(Buffer.isBuffer(plain.jpeg));
+    assert.deepStrictEqual([plain.width, plain.height, plain.images], [64, 48, 1]);
+    checkPicture(plain.jpeg, [0, 200, 0]);
+    assert.strictEqual((await heicToJpeg(new Uint8Array(heic('plain')).buffer)).width, 64);   // ArrayBuffer input
+    // a sideways-stored photo comes out upright (64x48, green quarter top left), like the plain one
+    const rot = await heicToJpeg(heic('rotated'));
+    assert.deepStrictEqual([rot.width, rot.height], [64, 48]);
+    checkPicture(rot.jpeg, [0, 200, 0]);
+    // metadata is not carried over: the source has EXIF with a GPS position, the JPEG has no EXIF segment at all
+    assert.ok(heic('rotated').includes('TestCam') && heic('rotated').includes('Exif'));
+    assert.ok(!rot.jpeg.includes('Exif') && !rot.jpeg.includes('TestCam'));
+    for (let i = 2; i < rot.jpeg.length - 4 && rot.jpeg[i] === 0xff && rot.jpeg[i + 1] !== 0xda;) {   // walk the JPEG segments
+      assert.notStrictEqual(rot.jpeg[i + 1], 0xe1, 'no APP1 (EXIF/XMP) segment');
+      i += 2 + rot.jpeg.readUInt16BE(i + 2);
+    }
+    // several images in one file: the primary one is used (here the second: 40x40, white quarter)
+    const multi = await heicToJpeg(heic('multi'));
+    assert.deepStrictEqual([multi.width, multi.height, multi.images], [40, 40, 2]);
+    checkPicture(multi.jpeg, [255, 255, 255]);
+    // the converted JPEG then passes the normal image checks in the main process
+    const viaMain = A.normalizeAttachments([{ kind: 'image', name: A.heicJpegName('IMG_1.HEIC'), data: rot.jpeg.toString('base64'), convertedFrom: 'heic' }]);
+    assert.deepStrictEqual(viaMain.blocks[0].image.format, 'jpeg');
+    assert.deepStrictEqual([viaMain.meta[0].name, viaMain.meta[0].convertedFrom], ['IMG_1.jpg', 'heic']);
+    assert.strictEqual(A.normalizeAttachments([{ kind: 'image', name: 'x.png', data: rot.jpeg.toString('base64'), convertedFrom: 'evil' }]).meta[0].convertedFrom, undefined);
+    // an unconverted HEIC can never be sent as an image
+    assert.match(A.normalizeAttachments([{ kind: 'image', name: 'IMG_1.heic', data: fx.plain }]).error, /HEIC image that was not converted/);
+
+    // failures reject with a code and never throw synchronously (libheif prints its own parse errors: mute them here)
+    const code = async (input, opts) => {
+      const log = console.log; console.log = () => {};
+      try { await heicToJpeg(input, opts); return 'ok'; } catch (e) { return e.code; } finally { console.log = log; }
+    };
+    const corrupt = Buffer.from(heic('plain')); corrupt.fill(0x55, 120);
+    assert.strictEqual(await code(corrupt), 'decode');                                   // damaged file
+    assert.strictEqual(await code(heic('plain').subarray(0, 100)), 'decode');            // cut short
+    assert.strictEqual(await code(ftyp('heic')), 'decode');                              // only a header
+    assert.strictEqual(await code(Buffer.from('plain text, not a picture')), 'not_heic');
+    assert.strictEqual(await code(plain.jpeg), 'not_heic');
+    assert.strictEqual(await code(Buffer.alloc(0)), 'empty');
+    for (const bad of ['/etc/passwd', fx.plain, { path: '/x' }, [1, 2], null, undefined, 7]) assert.strictEqual(await code(bad), 'invalid');   // bytes only
+    const tooBig = Buffer.alloc(HEIC_MAX_BYTES + 1); heic('plain').copy(tooBig);
+    assert.strictEqual(await code(tooBig), 'too_large');
+    // a variant the decoder cannot handle, or an encoder failure, is reported the same way
+    assert.strictEqual(await code(heic('plain'), { decode: async () => { throw new Error('Unsupported codec'); } }), 'decode');
+    assert.strictEqual(await code(heic('plain'), { encode: () => { throw new Error('out of memory'); } }), 'decode');
+    // transparent pixels are put on white before JPEG encoding
+    const rgba = new Uint8ClampedArray([10, 20, 30, 0, 100, 100, 100, 255, 255, 0, 0, 128]);
+    flattenOnWhite(rgba);
+    assert.deepStrictEqual([...rgba], [255, 255, 255, 255, 100, 100, 100, 255, 255, 127, 127, 255]);
+    let flattened = null;
+    await heicToJpeg(heic('plain'), { decode: async () => ({ width: 1, height: 1, data: new Uint8ClampedArray([0, 0, 0, 0]), hasAlpha: true }), encode: img => { flattened = [...img.data]; return Buffer.from([0xff, 0xd8, 0xff]); } });
+    assert.deepStrictEqual(flattened, [255, 255, 255, 255]);
+  }
+
   await tasks.stopAll();
   await mcp.closeAll();
   console.log('all tests passed');

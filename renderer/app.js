@@ -8,6 +8,8 @@ let editingQueueId = null;
 const A = window.Attachments;
 let pending = [];        // attachments waiting to go out with the next message
 let pastedImages = 0;
+let converting = [];     // HEIC files being converted to JPEG: shown as "Converting…" chips
+let waitingToSend = false;
 const meter = { liveStart: 0, liveChars: 0, last: 0, sumTok: 0, sumMs: 0, ttft: 0 };
 let usage = { input: 0, output: 0 };
 
@@ -323,7 +325,7 @@ function setupQueueDrag(list) {
 // ---------- attachments
 const KIND_ICON = { text: '📄', pdf: '📕', image: '🖼️' };
 const THUMB_OK = /^data:image\/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+={0,2}$/;
-const SUPPORTED = 'Supported: text and code files, images (PNG, JPEG, GIF, WebP) and PDFs.';
+const SUPPORTED = 'Supported: text and code files, images (PNG, JPEG, GIF, WebP; HEIC is converted to JPEG) and PDFs.';
 
 // Small dismissible messages above the input (limits, unsupported files, truncation).
 function notify(msg) {
@@ -341,14 +343,17 @@ function clearNotices() { const box = $('notices'); box.innerHTML = ''; box.hidd
 // One chip: thumbnail or icon, name, size. onRemove adds the ✕ button.
 function attachmentChip(a, onRemove) {
   const el = document.createElement('span'); el.className = 'att ' + a.kind;
-  el.title = `${a.name} · ${A.formatSize(a.size)}${a.truncated ? ' · only the first ' + A.formatSize(A.LIMITS.textBytes) + ' is sent' : ''}`;
+  const fromHeic = a.convertedFrom === 'heic';
+  el.title = a.converting ? `${a.name} · converting HEIC to JPEG…`
+    : `${a.name} · ${A.formatSize(a.size)}${a.truncated ? ' · only the first ' + A.formatSize(A.LIMITS.textBytes) + ' is sent' : ''}${fromHeic ? ' · converted from HEIC to JPEG' : ''}`;
   if (a.kind === 'image' && typeof a.thumb === 'string' && THUMB_OK.test(a.thumb)) {
     const img = document.createElement('img'); img.src = a.thumb; img.alt = ''; img.draggable = false; el.appendChild(img);
   } else {
     const icon = document.createElement('span'); icon.className = 'att-icon'; icon.textContent = KIND_ICON[a.kind] || '📎'; el.appendChild(icon);
   }
   const name = document.createElement('span'); name.className = 'att-name'; name.textContent = a.name; el.appendChild(name);
-  const size = document.createElement('small'); size.textContent = A.formatSize(a.size); el.appendChild(size);
+  const size = document.createElement('small'); size.textContent = A.formatSize(a.size) + (fromHeic ? ' · from HEIC' : ''); el.appendChild(size);
+  if (a.converting) { const w = document.createElement('span'); w.className = 'att-warn'; w.textContent = 'Converting…'; el.appendChild(w); }
   if (a.truncated) { const w = document.createElement('span'); w.className = 'att-warn'; w.textContent = 'truncated'; el.appendChild(w); }
   if (onRemove) {
     const x = document.createElement('button'); x.type = 'button'; x.className = 'att-x'; x.textContent = '✕'; x.title = 'Remove ' + a.name;
@@ -364,13 +369,14 @@ function attachmentRow(list) {
 function renderAttachments() {
   const box = $('attachments'); box.innerHTML = '';
   for (const a of pending) box.appendChild(attachmentChip(a, () => { pending = pending.filter(x => x !== a); renderAttachments(); }));
-  box.hidden = !pending.length;
+  for (const c of converting) box.appendChild(attachmentChip(c));
+  box.hidden = !pending.length && !converting.length;
 }
 // What the transcript shows, and what goes to the main process.
-function attachmentMeta(a) { return { kind: a.kind, name: a.name, size: a.size, truncated: a.truncated, thumb: a.thumb }; }
+function attachmentMeta(a) { return { kind: a.kind, name: a.name, size: a.size, truncated: a.truncated, thumb: a.thumb, convertedFrom: a.convertedFrom }; }
 function attachmentPayload(a) {
   if (a.kind === 'text') return { kind: 'text', name: a.name, text: a.text, size: a.size, truncated: !!a.truncated };
-  if (a.kind === 'image') return { kind: 'image', name: a.name, data: a.data, thumb: a.thumb };
+  if (a.kind === 'image') return { kind: 'image', name: a.name, data: a.data, thumb: a.thumb, convertedFrom: a.convertedFrom };
   return { kind: a.kind, name: a.name, data: a.data };
 }
 const attachmentWeight = a => (a.kind === 'text' ? Math.min(a.size, A.LIMITS.textBytes) : a.size);
@@ -419,34 +425,71 @@ function makeThumb(bitmap, format) {
   return THUMB_OK.test(url) && url.length <= A.LIMITS.thumbChars ? url : '';
 }
 
+// An Error whose message is written for the user and shown as it is.
+const userError = msg => Object.assign(new Error(msg), { user: true });
+
+// Turn image bytes (PNG, JPEG, GIF or WebP) into an attachment: checks, downscaling, thumbnail.
+async function prepareImage(bytes, name) {
+  const L = A.LIMITS;
+  let format = A.sniffImageFormat(bytes);
+  if (!format) throw new Error(`"${name}" is not a PNG, JPEG, GIF or WebP image.`);
+  let bitmap;
+  try { bitmap = await createImageBitmap(new Blob([bytes], { type: 'image/' + format })); }
+  catch { throw new Error(`"${name}" could not be opened as an image. The file may be damaged.`); }
+  try {
+    let out = bytes;
+    if (bytes.length > L.imageTargetBytes || Math.max(bitmap.width, bitmap.height) > L.imageMaxEdge) {
+      const small = await shrinkImage(bitmap, format, L.imageTargetBytes);
+      if (small) {
+        out = small.bytes; format = small.format;
+        notify(`"${name}" (${A.formatSize(bytes.length)}, ${bitmap.width}×${bitmap.height}) was scaled down to ${small.width}×${small.height} (${A.formatSize(out.length)}) to fit the image size limit.`);
+      }
+    }
+    if (out.length > L.imageBytes) throw new Error(`"${name}" is ${A.formatSize(out.length)} and could not be reduced. Images can be up to ${A.formatSize(L.imageBytes)} each.`);
+    return { kind: 'image', name, size: out.length, format, data: bytesToBase64(out), thumb: makeThumb(bitmap, format) };
+  } finally { bitmap.close(); }
+}
+
+// HEIC/HEIF: the main process converts the picture to JPEG (Chromium cannot
+// decode HEIC), then it is handled like any other JPEG. `name` is the original name.
+async function prepareHeic(file, name) {
+  const L = A.LIMITS;
+  if (file.size > L.heicBytes) throw new Error(`"${name}" is ${A.formatSize(file.size)}. HEIC images can be up to ${A.formatSize(L.heicBytes)}; try exporting it as JPEG from Photos.`);
+  const failed = `Couldn't convert ${name}. Try exporting it as JPEG from Photos.`;
+  const chip = { kind: 'image', name, size: file.size, converting: true };
+  converting.push(chip); renderAttachments();
+  let r;
+  try {
+    r = await window.api.convertHeic(new Uint8Array(await file.arrayBuffer()));
+  } catch { r = null; }
+  finally { converting = converting.filter(c => c !== chip); renderAttachments(); }
+  if (!r || !r.ok || !r.jpeg) throw userError(failed);
+  let a;
+  try { a = await prepareImage(new Uint8Array(r.jpeg), A.heicJpegName(name)); }
+  catch (e) { throw /could not be reduced/.test((e && e.message) || '') ? e : userError(failed); }
+  a.convertedFrom = 'heic';
+  return a;
+}
+
 // Read one File into an attachment. Throws an Error whose message is shown to the user.
 async function prepareAttachment(file, name) {
   const L = A.LIMITS;
   if (!file.size) throw new Error(`"${name}" is empty.`);
-  const kind = A.classify(name, file.type);
+  let kind = A.classify(name, file.type);
+  // Look at the first bytes: HEIC is recognized by content, whatever the name or MIME type says.
+  const start = new Uint8Array(await file.slice(0, 256).arrayBuffer());
+  if (A.isHeic(start)) return prepareHeic(file, name);
+  if (kind === 'heic') {
+    // Named .heic but not HEIC inside: accept it if it is really a supported image.
+    if (!A.sniffImageFormat(start)) throw userError(`Couldn't convert ${name}. Try exporting it as JPEG from Photos.`);
+    kind = 'image';
+  }
   const unsupported = `"${name}" is not a supported file type. ${SUPPORTED}`;
   if (kind === 'unsupported') throw new Error(unsupported);
 
   if (kind === 'image') {
     if (file.size > 20 * L.imageBytes) throw new Error(`"${name}" is ${A.formatSize(file.size)}, which is too large to attach. Images can be up to ${A.formatSize(L.imageBytes)} each.`);
-    const bytes = new Uint8Array(await file.arrayBuffer());
-    let format = A.sniffImageFormat(bytes);
-    if (!format) throw new Error(`"${name}" is not a PNG, JPEG, GIF or WebP image.`);
-    let bitmap;
-    try { bitmap = await createImageBitmap(new Blob([bytes], { type: 'image/' + format })); }
-    catch { throw new Error(`"${name}" could not be opened as an image. The file may be damaged.`); }
-    try {
-      let out = bytes;
-      if (bytes.length > L.imageTargetBytes || Math.max(bitmap.width, bitmap.height) > L.imageMaxEdge) {
-        const small = await shrinkImage(bitmap, format, L.imageTargetBytes);
-        if (small) {
-          out = small.bytes; format = small.format;
-          notify(`"${name}" (${A.formatSize(bytes.length)}, ${bitmap.width}×${bitmap.height}) was scaled down to ${small.width}×${small.height} (${A.formatSize(out.length)}) to fit the image size limit.`);
-        }
-      }
-      if (out.length > L.imageBytes) throw new Error(`"${name}" is ${A.formatSize(out.length)} and could not be reduced. Images can be up to ${A.formatSize(L.imageBytes)} each.`);
-      return { kind: 'image', name, size: out.length, format, data: bytesToBase64(out), thumb: makeThumb(bitmap, format) };
-    } finally { bitmap.close(); }
+    return prepareImage(new Uint8Array(await file.arrayBuffer()), name);
   }
 
   if (kind === 'pdf') {
@@ -486,7 +529,7 @@ function addFiles(fileList, opts = {}) {
         pending.push(a); renderAttachments();
       } catch (e) {
         const msg = (e && e.message) || '';
-        notify(/^"/.test(msg) ? msg : `"${name}" could not be read. If it is a folder, attach the files inside it instead.`);
+        notify((e && e.user) || /^"/.test(msg) ? msg : `"${name}" could not be read. If it is a folder, attach the files inside it instead.`);
       }
     }
     if (skipped) notify(`You can attach up to ${L.maxFiles} files per message. ${skipped} file${skipped === 1 ? ' was' : 's were'} not added.`);
@@ -562,6 +605,12 @@ async function drainQueue() {
   await submit(item.text, item, item.attachments || []);
 }
 async function send() {
+  // Files that are still being read or converted (HEIC) go out with this message: wait for them.
+  if (converting.length) {
+    if (waitingToSend) return;
+    waitingToSend = true;
+    try { await addingFiles; } finally { waitingToSend = false; }
+  }
   const text = input.value.trim();
   const attachments = pending;
   if (!text && !attachments.length) return;   // attachments alone are enough to send

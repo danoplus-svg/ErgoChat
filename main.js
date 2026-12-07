@@ -11,6 +11,7 @@ const { ruleFor } = require('./src/permissions');
 const { listModels } = require('./src/providers/openai');
 const { listClaudeModels } = require('./src/providers/anthropic');
 const { normalizeAttachments, attachmentTitle } = require('./src/attachments');
+const { heicToJpeg } = require('./src/heic');
 
 let win, settings, agent, store;
 let abort = null;
@@ -189,6 +190,24 @@ ipcMain.handle('chat:send', async (_e, text, attachments) => {
     abort = null;
     persist();
   }
+});
+
+// ---- HEIC/HEIF pictures are converted to JPEG here, because Chromium cannot decode them.
+// The window sends the bytes of a file the user dropped, picked or pasted
+// (never a path). Type and size are checked in heicToJpeg, not trusted from
+// the window. Conversions run one at a time to bound memory use.
+let heicQueue = Promise.resolve();
+ipcMain.handle('image:convert-heic', (_e, data) => {
+  const job = heicQueue.then(async () => {
+    try {
+      const r = await heicToJpeg(data);
+      return { ok: true, jpeg: new Uint8Array(r.jpeg), width: r.width, height: r.height, images: r.images };
+    } catch (e) {
+      return { ok: false, code: (e && e.code) || 'decode', error: e && e.code ? e.message : 'The image could not be converted.' };
+    }
+  });
+  heicQueue = job.catch(() => {});
+  return job;
 });
 
 ipcMain.handle('chat:cancel', () => {

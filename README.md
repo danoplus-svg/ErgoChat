@@ -27,9 +27,12 @@ Add files to a message by dropping them anywhere on the window, with the 📎 bu
 | --- | --- | --- |
 | Text and code (.txt .md .json .csv .log .yml .xml .html .css .js .ts .py .java .c .cpp .cs .go .rs .sh .sql .ini .toml and similar, or any file that is valid UTF-8 text) | 100 KB per file; longer files are cut and marked `[truncated]` | Inlined in the message as a fenced block labeled with the file name. Works with every provider. |
 | Images (PNG, JPEG, GIF, WebP) | 5 MB per image; images above 3.75 MB or 8000 px are scaled down first | As an image to Claude, Bedrock and local models. |
+| HEIC / HEIF photos (iPhone) | 25 MB per file before conversion; the JPEG then follows the image limits above | Converted to JPEG automatically (quality 85) and sent like any other image. |
 | PDF | 20 MB per file | See below. |
 
-Up to 10 attachments and 20 MB in total per message. Files with NUL bytes (binary files), empty files and other formats (Word, Excel, archives, audio, video) are refused with a message above the input. The same limits are checked again in the main process.
+HEIC and HEIF photos are recognized by their content (not only by the .heic/.heif name) and converted to JPEG inside the app on macOS, Windows and Linux. The chip shows "Converting…" while this runs, the file is renamed from `photo.heic` to `photo.jpg`, and the chip notes that it was converted. The JPEG is upright (the rotation stored in the file is applied) and carries none of the original metadata, so the GPS location and other EXIF data are not sent. If a file has several images (bursts, Live Photos), the primary image is used. If a HEIC file is damaged or uses a variant the converter cannot decode, a notice says "Couldn't convert photo.heic. Try exporting it as JPEG from Photos." and the file is not attached.
+
+Up to 10 attachments and 20 MB in total per message. Files with NUL bytes (binary files), empty files and other formats (Word, Excel, archives, audio, video, AVIF) are refused with a message above the input. The same limits are checked again in the main process.
 
 Provider behavior:
 - **Claude (Anthropic)**: images and PDFs are sent as native image and document blocks. Claude accepts at most 32 MB per request, and earlier attachments in a chat are sent again with every turn, so start a new chat if a long chat with many large files is refused.
